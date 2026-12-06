@@ -1324,12 +1324,10 @@ test('conflicts scanner detects Happ, Sing-Box, foreign winws, adapters, and pro
 });
 
 test('isSameLocalFileUrl handles Windows casing, Cyrillic encoding, query/hash, and rejects foreign URLs', () => {
-  const { pathToFileURL } = require('node:url');
-
-  // POSIX identical file URL
+  // POSIX identical file URL (literal URL avoids Windows pathToFileURL adding D:\ drive letter)
   const posixPath = '/tmp/wakizashi/desktop/installer/installer.html';
   assert.equal(
-    isSameLocalFileUrl(pathToFileURL(posixPath).href, posixPath, {
+    isSameLocalFileUrl('file:///tmp/wakizashi/desktop/installer/installer.html', posixPath, {
       platform: 'linux',
       resolveRealpath: false,
     }),
