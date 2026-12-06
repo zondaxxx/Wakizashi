@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data:;"
+    />
+    <title>Wakizashi</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="ambient-layer" aria-hidden="true">
+      <svg class="seigaiha-bg" width="100%" height="100%">
+        <defs>
+          <pattern id="seigaiha" width="60" height="30" patternUnits="userSpaceOnUse">
+            <circle cx="30" cy="30" r="28" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="30" cy="30" r="20" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="30" cy="30" r="12" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="0" cy="15" r="28" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="0" cy="15" r="20" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="60" cy="15" r="28" fill="none" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="60" cy="15" r="20" fill="none" stroke="currentColor" stroke-width="0.9" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#seigaiha)" />
+      </svg>
+      <div id="bg-glow-mint" class="glow glow-mint"></div>
+      <div id="bg-glow-indigo" class="glow glow-indigo"></div>
+      <svg class="sakura-bough" viewBox="0 0 640 420" fill="none">
+        <defs>
+          <radialGradient id="sakura-moon-grad" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="var(--petal-tip)" stop-opacity="0.22" />
+            <stop offset="55%" stop-color="var(--petal-mid)" stop-opacity="0.09" />
+            <stop offset="100%" stop-color="var(--petal-mid)" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="bough-wood" x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="var(--bough-bark-a)" />
+            <stop offset="100%" stop-color="var(--bough-bark-b)" />
+          </linearGradient>
+          <linearGradient id="petal-grad" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="var(--petal-root)" stop-opacity="0.92" />
+            <stop offset="46%" stop-color="var(--petal-mid)" stop-opacity="0.94" />
+            <stop offset="100%" stop-color="var(--petal-tip)" stop-opacity="0.98" />
+          </linearGradient>
+          <linearGradient id="petal-grad-soft" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="var(--petal-root)" stop-opacity="0.65" />
+            <stop offset="55%" stop-color="var(--petal-mid)" stop-opacity="0.72" />
+            <stop offset="100%" stop-color="var(--petal-tip)" stop-opacity="0.82" />
+          </linearGradient>
+          <linearGradient id="bud-grad" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="var(--petal-root)" />
+            <stop offset="100%" stop-color="var(--petal-mid)" />
+          </linearGradient>
+          <filter id="blossom-glow" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="2.6" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+          <g id="sakura-petal">
+            <path
+              d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z"
+              fill="url(#petal-grad)"
+            />
+            <path
+              d="M0 -1.5 Q -1.2 -8.2, -0.5 -14.5 M0 -1.5 Q 1.3 -8.2, 0.7 -14.5"
+              stroke="var(--petal-root)"
+              stroke-opacity="0.32"
+              stroke-width="0.65"
+              stroke-linecap="round"
+            />
+          </g>
+          <g id="sakura-bloom" filter="url(#blossom-glow)">
+            <use href="#sakura-petal" transform="rotate(0)" />
+            <use href="#sakura-petal" transform="rotate(72)" />
+            <use href="#sakura-petal" transform="rotate(144)" />
+            <use href="#sakura-petal" transform="rotate(216)" />
+            <use href="#sakura-petal" transform="rotate(288)" />
+            <g stroke="var(--stamen-gold)" stroke-width="0.65" stroke-opacity="0.78" stroke-linecap="round">
+              <line x1="0" y1="0" x2="0" y2="-6.4" />
+              <line x1="0" y1="0" x2="4.2" y2="-4.8" />
+              <line x1="0" y1="0" x2="6.2" y2="-1.2" />
+              <line x1="0" y1="0" x2="5.1" y2="3.8" />
+              <line x1="0" y1="0" x2="2.0" y2="6.0" />
+              <line x1="0" y1="0" x2="-2.2" y2="5.8" />
+              <line x1="0" y1="0" x2="-5.4" y2="3.4" />
+              <line x1="0" y1="0" x2="-6.2" y2="-1.5" />
+              <line x1="0" y1="0" x2="-4.0" y2="-5.1" />
+            </g>
+            <g fill="var(--stamen-gold)">
+              <circle cx="0" cy="-6.8" r="1.05" />
+              <circle cx="4.5" cy="-5.1" r="0.95" />
+              <circle cx="6.6" cy="-1.2" r="1.0" />
+              <circle cx="5.4" cy="4.0" r="0.95" />
+              <circle cx="2.1" cy="6.4" r="0.9" />
+              <circle cx="-2.3" cy="6.2" r="0.95" />
+              <circle cx="-5.7" cy="3.6" r="1.0" />
+              <circle cx="-6.6" cy="-1.6" r="0.95" />
+              <circle cx="-4.2" cy="-5.4" r="1.0" />
+            </g>
+            <circle cx="0" cy="0" r="2.2" fill="var(--petal-root)" />
+            <circle cx="0" cy="0" r="1.15" fill="var(--stamen-gold)" />
+          </g>
+          <g id="sakura-bud">
+            <path d="M-2.2 3.5 C -2.8 0.5, -1.6 -3.5, 0 -5.8 C 1.6 -3.5, 2.8 0.5, 2.2 3.5 Z" fill="url(#bud-grad)" />
+            <path d="M-2.4 3.4 Q 0 5.4, 2.4 3.4 Q 0 1.8, -2.4 3.4 Z" fill="var(--bough-bark-a)" />
+          </g>
+        </defs>
+
+        <!-- Misty moon halo behind branch -->
+        <circle class="sakura-moon" cx="508" cy="108" r="96" fill="url(#sakura-moon-grad)" />
+
+        <!-- Sculpted gnarled cherry bough + 4 twigs -->
+        <path
+          d="M648 16 C 584 28, 526 54, 464 88 C 402 122, 344 150, 272 170 C 228 182, 186 196, 134 214 C 110 222, 92 228, 76 232
+             C 94 225, 114 216, 136 206 C 184 184, 224 166, 268 152 C 338 130, 396 102, 456 68 C 518 34, 580 12, 648 4 Z"
+          fill="url(#bough-wood)"
+        />
+        <path
+          d="M446 78 C 412 52, 376 34, 336 26 C 304 20, 276 24, 248 34"
+          stroke="url(#bough-wood)"
+          stroke-width="4.4"
+          stroke-linecap="round"
+        />
+        <path
+          d="M352 126 C 332 162, 314 196, 292 232 C 278 254, 260 272, 240 284"
+          stroke="url(#bough-wood)"
+          stroke-width="3.6"
+          stroke-linecap="round"
+        />
+        <path
+          d="M524 54 C 504 88, 492 124, 488 162 C 486 184, 490 202, 496 218"
+          stroke="url(#bough-wood)"
+          stroke-width="3.2"
+          stroke-linecap="round"
+        />
+        <path
+          d="M236 178 C 204 152, 178 134, 150 124"
+          stroke="url(#bough-wood)"
+          stroke-width="2.4"
+          stroke-linecap="round"
+        />
+
+        <!-- Blossom clusters with gentle organic sway -->
+        <g class="bough-cluster cluster-a">
+          <use href="#sakura-bloom" transform="translate(534 52) scale(1.18) rotate(12)" />
+          <use href="#sakura-bloom" transform="translate(492 78) scale(0.95) rotate(-18)" opacity="0.88" />
+          <use href="#sakura-bloom" transform="translate(566 86) scale(0.84) rotate(28)" opacity="0.84" />
+          <use href="#sakura-bloom" transform="translate(486 156) scale(1.06) rotate(-8)" />
+          <use href="#sakura-bloom" transform="translate(502 204) scale(0.86) rotate(22)" opacity="0.9" />
+          <use href="#sakura-bud" transform="translate(468 184) rotate(-32) scale(1.1)" />
+          <use href="#sakura-bud" transform="translate(588 54) rotate(25) scale(0.95)" />
+        </g>
+        <g class="bough-cluster cluster-b">
+          <use href="#sakura-bloom" transform="translate(388 46) scale(1.08) rotate(-14)" />
+          <use href="#sakura-bloom" transform="translate(332 28) scale(0.88) rotate(18)" opacity="0.92" />
+          <use href="#sakura-bloom" transform="translate(262 34) scale(0.96) rotate(-24)" />
+          <use href="#sakura-bloom" transform="translate(396 108) scale(1.24) rotate(8)" />
+          <use href="#sakura-bloom" transform="translate(342 148) scale(0.92) rotate(32)" opacity="0.88" />
+          <use href="#sakura-bud" transform="translate(298 16) rotate(-42) scale(1.0)" />
+          <use href="#sakura-bud" transform="translate(422 28) rotate(14) scale(0.95)" />
+          <use href="#sakura-bud" transform="translate(236 46) rotate(-65) scale(0.88)" />
+        </g>
+        <g class="bough-cluster cluster-c">
+          <use href="#sakura-bloom" transform="translate(306 208) scale(1.02) rotate(-16)" />
+          <use href="#sakura-bloom" transform="translate(254 268) scale(0.86) rotate(24)" opacity="0.9" />
+          <use href="#sakura-bloom" transform="translate(216 178) scale(1.1) rotate(6)" />
+          <use href="#sakura-bloom" transform="translate(154 126) scale(0.82) rotate(-28)" opacity="0.88" />
+          <use href="#sakura-bloom" transform="translate(106 222) scale(0.92) rotate(14)" />
+          <use href="#sakura-bud" transform="translate(230 292) rotate(-135) scale(1.0)" />
+          <use href="#sakura-bud" transform="translate(132 118) rotate(-48) scale(0.9)" />
+          <use href="#sakura-bud" transform="translate(76 234) rotate(-80) scale(0.95)" />
+          <use href="#sakura-bud" transform="translate(174 202) rotate(36) scale(0.85)" />
+        </g>
+      </svg>
+
+      <!-- Secondary lower-right sakura spray -->
+      <svg class="sakura-spray-bottom" viewBox="0 0 280 220" fill="none">
+        <path
+          d="M286 204 C 242 184, 198 158, 154 128 C 120 105, 92 84, 62 66"
+          stroke="url(#bough-wood)"
+          stroke-width="3.6"
+          stroke-linecap="round"
+        />
+        <path
+          d="M196 154 C 194 122, 198 94, 212 68"
+          stroke="url(#bough-wood)"
+          stroke-width="2.4"
+          stroke-linecap="round"
+        />
+        <g class="bough-cluster cluster-a">
+          <use href="#sakura-bloom" transform="translate(208 156) scale(1.02) rotate(-12)" />
+          <use href="#sakura-bloom" transform="translate(212 72) scale(0.86) rotate(18)" opacity="0.9" />
+          <use href="#sakura-bloom" transform="translate(142 120) scale(0.96) rotate(24)" />
+          <use href="#sakura-bloom" transform="translate(72 72) scale(0.82) rotate(-16)" opacity="0.88" />
+          <use href="#sakura-bud" transform="translate(52 58) rotate(-52) scale(0.92)" />
+          <use href="#sakura-bud" transform="translate(226 52) rotate(20) scale(0.85)" />
+          <use href="#sakura-bud" transform="translate(166 146) rotate(128) scale(0.85)" />
+        </g>
+      </svg>
+    </div>
+
+    <div id="app-shell" class="app-shell">
+      <header id="titlebar" class="titlebar">
+        <div class="titlebar-drag">
+          <div id="mac-spacer" class="mac-spacer"></div>
+          <span class="titlebar-title">WAKIZASHI</span>
+        </div>
+        <div class="titlebar-actions">
+          <button
+            type="button"
+            id="compact-toggle-btn"
+            class="win-btn compact-btn"
+            title="Компактный режим"
+            aria-label="Компактный режим"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+              <rect
+                x="2.2"
+                y="2.2"
+                width="11.6"
+                height="11.6"
+                rx="2.2"
+                stroke="currentColor"
+                stroke-width="1.3"
+              />
+              <rect x="4.5" y="4.5" width="4.4" height="4.4" rx="1" fill="currentColor" />
+            </svg>
+          </button>
+          <div id="win-controls" class="win-controls" aria-label="Управление окном">
+            <button
+              type="button"
+              class="win-btn"
+              data-win="minimize"
+              title="Свернуть"
+              aria-label="Свернуть"
+            >
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                <path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn"
+              data-win="maximize"
+              title="Развернуть"
+              aria-label="Развернуть"
+            >
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                <rect
+                  x="2.2"
+                  y="2.2"
+                  width="7.6"
+                  height="7.6"
+                  rx="1.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn win-btn-close"
+              data-win="close"
+              title="Закрыть"
+              aria-label="Закрыть"
+            >
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                <path
+                  d="M2.5 2.5l7 7M9.5 2.5l-7 7"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Навигация">
+          <div class="brand">
+            <div class="brand-mark">
+              <svg class="brand-sakura-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <g transform="translate(12 12)">
+                  <path
+                    d="M0 0 C -2.1 -2.4, -4.1 -5.8, -2.6 -8.8 C -1.5 -10.2, -0.6 -9.6, 0 -8.0 C 0.6 -9.6, 1.5 -10.2, 2.6 -8.8 C 4.1 -5.8, 2.1 -2.4, 0 0 Z"
+                    fill="currentColor"
+                    transform="rotate(0)"
+                  />
+                  <path
+                    d="M0 0 C -2.1 -2.4, -4.1 -5.8, -2.6 -8.8 C -1.5 -10.2, -0.6 -9.6, 0 -8.0 C 0.6 -9.6, 1.5 -10.2, 2.6 -8.8 C 4.1 -5.8, 2.1 -2.4, 0 0 Z"
+                    fill="currentColor"
+                    transform="rotate(72)"
+                  />
+                  <path
+                    d="M0 0 C -2.1 -2.4, -4.1 -5.8, -2.6 -8.8 C -1.5 -10.2, -0.6 -9.6, 0 -8.0 C 0.6 -9.6, 1.5 -10.2, 2.6 -8.8 C 4.1 -5.8, 2.1 -2.4, 0 0 Z"
+                    fill="currentColor"
+                    transform="rotate(144)"
+                  />
+                  <path
+                    d="M0 0 C -2.1 -2.4, -4.1 -5.8, -2.6 -8.8 C -1.5 -10.2, -0.6 -9.6, 0 -8.0 C 0.6 -9.6, 1.5 -10.2, 2.6 -8.8 C 4.1 -5.8, 2.1 -2.4, 0 0 Z"
+                    fill="currentColor"
+                    transform="rotate(216)"
+                  />
+                  <path
+                    d="M0 0 C -2.1 -2.4, -4.1 -5.8, -2.6 -8.8 C -1.5 -10.2, -0.6 -9.6, 0 -8.0 C 0.6 -9.6, 1.5 -10.2, 2.6 -8.8 C 4.1 -5.8, 2.1 -2.4, 0 0 Z"
+                    fill="currentColor"
+                    transform="rotate(288)"
+                  />
+                  <circle cx="0" cy="0" r="1.7" fill="#f7d07a" />
+                </g>
+              </svg>
+            </div>
+            <div class="brand-text">
+              <div class="brand-name">Wakizashi</div>
+              <div class="brand-sub"><span class="brand-kanji">脇差</span> · SAKURA</div>
+            </div>
+          </div>
+
+          <nav id="nav-list" class="nav-list">
+            <div id="nav-pill" class="nav-pill" aria-hidden="true"></div>
+            <div class="nav-group-label">Управление</div>
+            <button type="button" class="nav-item" data-page="home">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                <path
+                  d="M10 6.5v3.8l2.5 1.5"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Главная</span>
+            </button>
+            <button type="button" class="nav-item" data-page="profiles">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect
+                  x="3.2"
+                  y="3.5"
+                  width="5.8"
+                  height="5.8"
+                  rx="1.8"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <rect
+                  x="11"
+                  y="3.5"
+                  width="5.8"
+                  height="5.8"
+                  rx="1.8"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <rect
+                  x="3.2"
+                  y="11.2"
+                  width="5.8"
+                  height="5.8"
+                  rx="1.8"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <rect
+                  x="11"
+                  y="11.2"
+                  width="5.8"
+                  height="5.8"
+                  rx="1.8"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+              </svg>
+              <span>Профили</span>
+            </button>
+            <button type="button" class="nav-item" data-page="diagnostics">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M3.5 11.5h3l2-5 3 8 2-4.5h3"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>Диагностика</span>
+            </button>
+
+            <div class="nav-group-label nav-group-spaced">Система</div>
+            <button type="button" class="nav-item" data-page="settings">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="2.7" stroke="currentColor" stroke-width="1.7" />
+                <path
+                  d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Настройки</span>
+            </button>
+            <button type="button" class="nav-item" data-page="journal">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 6h11M4.5 10h11M4.5 14h7"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Журнал</span>
+            </button>
+          </nav>
+
+          <div class="sidebar-footer">
+            <button type="button" id="cmd-trigger-btn" class="cmd-trigger tactile">
+              <span>Команды</span>
+              <span class="cmd-kbd">Ctrl+K</span>
+            </button>
+            <div id="mode-badge" class="mode-badge">
+              <span class="mode-dot"></span>
+              <span id="mode-badge-text">Релиз не выбран</span>
+            </div>
+          </div>
+        </aside>
+
+        <main id="content-area" class="content-area">
+          <div id="admin-banner" class="admin-banner hidden" role="status">
+            <span class="admin-banner-text">
+              Для запуска winws/winws2, драйвера WinDivert и правки hosts требуются права администратора.
+            </span>
+            <button type="button" id="admin-relaunch-btn" class="btn btn-secondary tactile">
+              Перезапустить от имени администратора
+            </button>
+          </div>
+          <div id="conflict-banner" class="conflict-banner hidden" role="status">
+            <span id="conflict-banner-text" class="conflict-banner-text"></span>
+            <div class="conflict-banner-actions">
+              <button type="button" id="conflict-recheck-btn" class="btn btn-ghost tactile">
+                Перепроверить
+              </button>
+              <button type="button" id="conflict-open-diag-btn" class="btn btn-secondary tactile">
+                Диагностика
+              </button>
+              <button
+                type="button"
+                id="conflict-dismiss-btn"
+                class="error-banner-close"
+                aria-label="Скрыть предупреждение"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <div id="error-banner" class="error-banner hidden" role="alert">
+            <span id="error-banner-text" class="error-banner-text"></span>
+            <button
+              type="button"
+              id="error-banner-close"
+              class="error-banner-close"
+              aria-label="Скрыть ошибку"
+            >
+              ×
+            </button>
+          </div>
+          <div id="page-root" class="page-root"></div>
+        </main>
+      </div>
+    </div>
+
+    <canvas id="sakura-canvas" class="sakura-canvas" aria-hidden="true"></canvas>
+
+    <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="eyebrow">ПОДТВЕРЖДЕНИЕ</div>
+        <h2 id="confirm-title" class="modal-title"></h2>
+        <p id="confirm-desc" class="modal-desc"></p>
+        <div class="modal-actions">
+          <button type="button" id="confirm-cancel" class="btn btn-ghost tactile">Отмена</button>
+          <button type="button" id="confirm-ok" class="btn btn-primary tactile">Подтвердить</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card palette-card">
+        <input
+          type="text"
+          id="palette-input"
+          class="palette-input"
+          placeholder="Быстрая команда или переход… (Ctrl+K)"
+          autocomplete="off"
+        />
+        <div id="palette-list" class="palette-list"></div>
+      </div>
+    </div>
+
+    <div id="args-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card args-modal-card">
+        <div class="eyebrow">ПАРАМЕТРЫ WINWS2.EXE</div>
+        <h2 id="args-title" class="modal-title"></h2>
+        <pre id="args-code" class="args-code"></pre>
+        <div class="modal-actions">
+          <button type="button" id="args-copy" class="btn btn-secondary tactile">Копировать</button>
+          <button type="button" id="args-close" class="btn btn-primary tactile">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

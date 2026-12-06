@@ -1,0 +1,171 @@
+<div align="center">
+
+<img src="docs/media/banner.svg" alt="Wakizashi (脇差) — эстетичная оболочка для Flowseal Zapret" width="100%" />
+
+<br /><br />
+
+# Wakizashi (`脇差`)
+
+**Эстетичная десктопная оболочка с кастомным Sakura-установщиком для [`Flowseal/zapret-discord-youtube`](https://github.com/Flowseal/zapret-discord-youtube)**  
+Поддержка **Discord · YouTube · YouTube Previews (`i.ytimg.com`) · Игр** на базе `winws2.exe` и классического `winws.exe`
+
+<p>
+  <a href="https://github.com/zondaxxx/Wakizashi/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zondaxxx/Wakizashi?style=for-the-badge&color=e86f9a&label=Release&logo=github" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/zondaxxx/Wakizashi/releases">
+    <img src="https://img.shields.io/github/downloads/zondaxxx/Wakizashi/total?style=for-the-badge&color=9a7cff&label=Downloads" alt="Downloads" />
+  </a>
+  <a href="https://github.com/zondaxxx/Wakizashi/actions/workflows/windows.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/zondaxxx/Wakizashi/windows.yml?branch=main&style=for-the-badge&label=Windows%20CI&logo=githubactions" alt="Windows CI" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=for-the-badge&logo=windows" alt="Windows 10/11 x64" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-4bc091?style=for-the-badge" alt="MIT License" />
+  </a>
+</p>
+
+<p>
+  <a href="#быстрая-загрузка">Скачать</a> ·
+  <a href="#скриншоты-интерфейса">Скриншоты</a> ·
+  <a href="#ключевые-возможности">Возможности</a> ·
+  <a href="#профили-и-автоподбор">Профили</a> ·
+  <a href="#сборка-из-исходников">Сборка</a> ·
+  <a href="#безопасность-и-лицензии">Безопасность</a>
+</p>
+
+</div>
+
+---
+
+## Быстрая загрузка
+
+> Движок (`winws2.exe` / `winws.exe`) и драйвер `WinDivert` не хранятся внутри репозитория или скомпилированного `.exe` — они скачиваются напрямую из официальных релизов [`Flowseal/zapret-discord-youtube`](https://github.com/Flowseal/zapret-discord-youtube/releases) с обязательной проверкой **SHA-256**.
+
+| Вариант | Что внутри | Кому подойдёт | Ссылка |
+|---|---|---|---|
+| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.0.exe) |
+| **Портативная сборка (ZIP)** | Распакованное приложение без инсталлятора, встроенный запрос прав UAC | Переносной запуск / ручная установка | [**Скачать `Wakizashi-win32-x64.zip`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-win32-x64.zip) |
+| **Контрольные суммы** | Хэши релизных файлов | Проверка целостности сборок | [**`SHA256SUMS.txt`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/SHA256SUMS.txt) |
+
+---
+
+## Скриншоты интерфейса
+
+### Главная панель · Ночная сакура (*Yozakura*)
+<p align="center">
+  <img src="docs/media/dashboard-yozakura.png" alt="Wakizashi Yozakura Dark Dashboard" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>Светлая тема рисовой бумаги (<i>Washi</i>)</b><br /><br />
+      <img src="docs/media/dashboard-washi.png" alt="Wakizashi Washi Light Theme" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <b>Диагностика, фикс превью YouTube и детектор туннелей</b><br /><br />
+      <img src="docs/media/diagnostics.png" alt="Wakizashi Diagnostics & Tunnel Guard" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <b>Кастомный Sakura-установщик с выбором и предзагрузкой стратегий прямо с GitHub</b><br /><br />
+      <img src="docs/media/installer.png" alt="Wakizashi Custom Sakura Installer" width="76%" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Ключевые возможности
+
+### 1. Два поколения Flowseal в одном окне (`winws2` + `winws`)
+- **Полная поддержка Flowseal `2.0.0` (`winws2.exe` + Lua)** и классических проверенных веток **`1.10.4` / `1.9.9d` (`winws.exe`)**, если у вашего провайдера лучше работают старые стратегии.
+- **Параллельная установка и быстрое переключение** версий во вкладке «Настройки» — пакеты загружаются прямо с официального GitHub Flowseal и проверяются по **SHA-256**.
+- **Никаких `.bat`-консолей на экране** и никакого «деморежима»: приложение компилирует точные аргументы для `winws2.exe` / `winws.exe` и управляет процессом напрямую.
+
+### 2. Фикс превью YouTube и настройка `GooglevideoWS`
+- **Починка обложек и превью YouTube (`i.ytimg.com`)** по мотивам [Flowseal Discussion #19465](https://github.com/Flowseal/zapret-discord-youtube/discussions/19465): автоматический скан CDN IP-адресов через `curl.exe --resolve` с выбором самого быстрого адреса и обратимой записью блока `# >>> Wakizashi YouTube Previews >>>` в системный `hosts` (+ `ipconfig /flushdns`).
+- **Переключатель режима `GooglevideoWS`** для видеопотоков YouTube (`ws-disorder`, `ws-disorder2`, `ws-fake`, `disabled`).
+
+### 3. Tunnel Guard — защита от конфликтующих туннелей и DPI
+Перед запуском и в диагностике Wakizashi проверяет окружение на конфликты:
+- **VPN/TUN-клиенты:** `Happ`, `Sing-Box`, `Hiddify`, `Nekoray` / `Nekobox`, `Clash` / `Clash Verge` / `Mihomo`, `AmneziaVPN` / `AmneziaWG`, `WireGuard`, `Cloudflare WARP`, `OpenVPN`, `Tailscale`, `ZeroTier`, `v2rayN`.
+- **Виртуальные сетевые адаптеры (`Wintun`, `Sing-Tun`, `WireGuard`)** через PowerShell `Get-NetAdapter` (исключая безопасные адаптеры Hyper-V / WSL / VMware / VirtualBox).
+- **Сторонние DPI-утилиты и фильтры трафика:** чужие `winws.exe` / `winws2.exe`, `GoodbyeDPI`, службы WinDivert, `AdGuard`, `Killer`, `cFosSpeed`, `GameFirst`, а также активный системный прокси Windows.
+
+### 4. Автоподбор, диагностика и управление
+- **Три режима проверки:** **Быстрый** (4 базовые стратегии), **Полный** (все найденные `general*.bat` из папки Flowseal) и проверка **одной выбранной стратегии**.
+- **Двойная верификация целей:** проверяет `YouTube · HTTPS`, `YouTube · Превью (i.ytimg.com)`, `Discord · HTTPS` и (при указании сервера) игровой порт. При равной стабильности выбирает вариант с минимальной задержкой.
+- **Палитра команд `Ctrl+K`**, быстрая смена вкладок `Alt+1`–`Alt+5`, компактный мини-виджет `380×500`, сворачивание в трей, глобальная горячая клавиша (`Ctrl+Shift+Z`), автоперезапуск при падении `winws`/`winws2`, выход из сна и **тихий автозапуск без окна UAC** через Планировщик заданий Windows.
+- **Пользовательские списки:** встроенный редактор `lists/list-general-user.txt` и `lists/list-exclude-user.txt`, экспорт/импорт конфигурации (`JSON`) и обезличенный диагностический отчёт.
+
+### 5. Японская эстетика *Yozakura* и *Washi*
+- Две темы (**Ёдзакура** / **Васи**), **5 цветовых акцентов** (`Сакура`, `Киноварь`, `Матча`, `Индиго`, `Кинцуги`), **3 пресета локальной вариативной типографики** (`Cormorant Garamond`, `Lora`, `Manrope`, `JetBrains Mono` — self-hosted WOFF2 без запросов в сеть).
+- Каллиграфический индикатор *Энсо*, трёхслойный 3D-листопад сакуры (*Hanafubuki*), плавные переходы *сёдзи* и опциональные пентатонические звуковые отклики Web Audio.
+
+---
+
+## Профили и автоподбор
+
+| Профиль | Область действия |
+|---|---|
+| **Для всего** | Штатные правила `general` (плюс выбранный игровой сервер, если он задан). |
+| **Только игры** | Изолированные TCP/UDP-правила **строго для одного `IP:порт`** (`--ipset-ip`), не затрагивающие YouTube, Discord и браузерный трафик. Поддерживает сохраняемые пресеты серверов. |
+| **Видео** | Домены YouTube (`youtube.com`, `youtu.be`, `googlevideo.com`, `ytimg.com`) + `GooglevideoWS`. |
+| **Мессенджеры** | Discord: веб-домены, CDN медиа и голосовые каналы / STUN (`19294-19344`). |
+
+---
+
+## Быстрый старт
+
+1. Скачайте [**`Wakizashi-Setup-1.0.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.0.exe) и запустите установщик.
+2. Отметьте нужные пакеты стратегий (по умолчанию выбран актуальный **Flowseal `2.0.0`**; при желании сразу добавьте **`1.10.4`** или **`1.9.9d`**).
+3. Нажмите **«Установить Wakizashi»** — инсталлятор скопирует файлы, скачает и проверит стратегии по SHA-256, создаст ярлыки с правами администратора и при желании настроит автозапуск.
+4. Запустите **Wakizashi**, при первом запуске откройте **Автоподбор** или выберите стратегию вручную.
+
+> Если вы используете VPN-клиенты вроде **Happ**, **Sing-Box** или **Cloudflare WARP**, отключайте их туннель перед запуском `winws`/`winws2` — встроенный сканер подскажет о конфликте.
+
+---
+
+## Сборка из исходников
+
+Требуется **Node.js 22+** и **npm**:
+
+```sh
+git clone https://github.com/zondaxxx/Wakizashi.git
+cd Wakizashi
+npm install
+npm test
+```
+
+Запуск интерфейса в режиме разработки:
+
+```sh
+npm start
+```
+
+Сборка релиза для Windows x64 (`Wakizashi-Setup-1.0.0.exe`, `Wakizashi-win32-x64.zip`, `SHA256SUMS.txt`):
+
+```sh
+npm run build:win
+```
+
+---
+
+## Безопасность и лицензии
+
+- Исходный код **Wakizashi** распространяется под лицензией [MIT](LICENSE).
+- Локальные шрифты распространяются по лицензии SIL Open Font License 1.1 — см. [OFL-LICENSES.txt](assets/fonts/OFL-LICENSES.txt).
+- **Изоляция рендерера:** во всех окнах включены `contextIsolation: true` и `nodeIntegration: false`, настроен строгий `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self'`), все IPC-вызовы проверяют локальный `file://`-источник.
+- **Прозрачная загрузка:** все архивы Flowseal проверяются по встроенным эталонным хэшам SHA-256 до распаковки.
+
+---
+
+<details>
+<summary>Поисковые теги / SEO Keywords (RU &amp; EN)</summary>
+
+`zapret`, `zapret-discord-youtube`, `flowseal zapret`, `zapret gui`, `запрет гуи`, `wakizashi zapret`, `вакидзаси запрет`, `обход блокировок discord youtube`, `починить дискорд ютуб windows 11`, `превью youtube i.ytimg.com fix`, `winws2 gui`, `winws gui`, `windivert`, `goodbyedpi альтернатива`, `автоподбор стратегий zapret`, `sakura gui`, `dpi bypass windows 10 11`, `discord voice fix`, `googlevideo ws`.
+
+</details>

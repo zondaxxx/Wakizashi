@@ -1,0 +1,6 @@
+Bundled Wakuzashi variable WOFF2 fonts (Cyrillic + Latin subsets, sourced via @fontsource-variable):
+
+- Cormorant Garamond (Christian Thalmann / Catharsis Fonts) — SIL Open Font License 1.1
+- Lora (Cyreal) — SIL Open Font License 1.1
+- Manrope (Mikhail Sharanda) — SIL Open Font License 1.1
+- JetBrains Mono (JetBrains s.r.o.) — SIL Open Font License 1.1

@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" fill="none">
+  <defs>
+    <linearGradient id="bg-night" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#100d15" />
+      <stop offset="52%" stop-color="#1b1323" />
+      <stop offset="100%" stop-color="#120f18" />
+    </linearGradient>
+
+    <radialGradient id="glow-rose" cx="76%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#f58bb1" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#d85282" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#120f18" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="glow-indigo" cx="18%" cy="85%" r="44%">
+      <stop offset="0%" stop-color="#7c8cff" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#120f18" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="moon-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff4f8" stop-opacity="0.24" />
+      <stop offset="65%" stop-color="#f7b2ca" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#f7b2ca" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="blade-steel" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b8399" stop-opacity="0.35" />
+      <stop offset="45%" stop-color="#f2ebf5" stop-opacity="0.95" />
+      <stop offset="85%" stop-color="#ffffff" stop-opacity="1" />
+      <stop offset="100%" stop-color="#ffdce8" stop-opacity="0.9" />
+    </linearGradient>
+
+    <linearGradient id="gold-habaki" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe7a6" />
+      <stop offset="100%" stop-color="#d19a41" />
+    </linearGradient>
+
+    <linearGradient id="sakura-petal" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#d85282" stop-opacity="0.95" />
+      <stop offset="52%" stop-color="#f9b4cb" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#fff2f6" stop-opacity="0.99" />
+    </linearGradient>
+
+    <linearGradient id="bark-grad" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6e4b5b" />
+      <stop offset="100%" stop-color="#2e1d27" />
+    </linearGradient>
+
+    <pattern id="seigaiha" width="60" height="30" patternUnits="userSpaceOnUse">
+      <circle cx="30" cy="30" r="28" fill="none" stroke="#f4d8e4" stroke-opacity="0.045" stroke-width="1" />
+      <circle cx="30" cy="30" r="20" fill="none" stroke="#f4d8e4" stroke-opacity="0.045" stroke-width="1" />
+      <circle cx="30" cy="30" r="12" fill="none" stroke="#f4d8e4" stroke-opacity="0.045" stroke-width="1" />
+      <circle cx="0" cy="15" r="28" fill="none" stroke="#f4d8e4" stroke-opacity="0.045" stroke-width="1" />
+      <circle cx="60" cy="15" r="28" fill="none" stroke="#f4d8e4" stroke-opacity="0.045" stroke-width="1" />
+    </pattern>
+
+    <g id="sakura-bloom">
+      <path d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z" fill="url(#sakura-petal)" transform="rotate(0)" />
+      <path d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z" fill="url(#sakura-petal)" transform="rotate(72)" />
+      <path d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z" fill="url(#sakura-petal)" transform="rotate(144)" />
+      <path d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z" fill="url(#sakura-petal)" transform="rotate(216)" />
+      <path d="M0 0 C -4.6 -5.2, -9.2 -12.6, -5.8 -19.2 C -3.4 -22.2, -1.3 -21.0, 0 -17.6 C 1.3 -21.0, 3.4 -22.2, 5.8 -19.2 C 9.2 -12.6, 4.6 -5.2, 0 0 Z" fill="url(#sakura-petal)" transform="rotate(288)" />
+      <circle cx="0" cy="0" r="2.3" fill="#d85282" />
+      <circle cx="0" cy="0" r="1.2" fill="#f7d07a" />
+    </g>
+
+    <path id="drifting-petal" d="M0 0 C -3 -4, -6 -9, -3.5 -13.5 C -1.8 -15.4, -0.8 -14.5, 0 -12 C 0.8 -14.5, 1.8 -15.4, 3.5 -13.5 C 6 -9, 3 -4, 0 0 Z" fill="url(#sakura-petal)" />
+  </defs>
+
+  <!-- Base frame -->
+  <rect width="1280" height="380" rx="24" fill="url(#bg-night)" />
+  <rect width="1280" height="380" rx="24" fill="url(#seigaiha)" />
+  <rect width="1280" height="380" rx="24" fill="url(#glow-rose)" />
+  <rect width="1280" height="380" rx="24" fill="url(#glow-indigo)" />
+  <rect x="0.75" y="0.75" width="1278.5" height="378.5" rx="23.25" stroke="#f5b7ce" stroke-opacity="0.18" stroke-width="1.5" />
+
+  <!-- Yozakura full moon -->
+  <circle cx="1010" cy="148" r="134" fill="url(#moon-grad)" />
+
+  <!-- Sumi-e Enso Ring behind badge -->
+  <g transform="translate(892 78) scale(2.35)">
+    <path
+      d="M30 4.2 C44.5 4.2 55.6 15.3 55.8 29.8 C56.0 44.6 44.3 55.8 29.5 55.6 C14.6 55.4 4.2 44.2 4.6 29.6 C4.9 18.8 11.4 10.1 20.8 6.4 C22.1 5.9 23.0 7.6 21.8 8.6 C13.8 12.2 8.7 19.8 8.5 29.4 C8.3 41.6 17.5 51.4 29.8 51.6 C42.4 51.8 52.1 42.2 52.0 29.6 C51.9 16.9 42.2 7.2 29.8 6.8 C27.8 6.7 28.0 4.2 30 4.2 Z"
+      fill="#f59ab9"
+      fill-opacity="0.34"
+    />
+    <circle cx="25.2" cy="5.9" r="1.4" fill="#f59ab9" fill-opacity="0.45" />
+  </g>
+
+  <!-- Stylized Wakizashi Blade cutting across right showcase -->
+  <g transform="translate(762 232) rotate(-13)">
+    <!-- Tsuka (handle) -->
+    <rect x="-18" y="-7" width="84" height="14" rx="4" fill="#2a1f2d" stroke="#f5b7ce" stroke-opacity="0.32" />
+    <path d="M-8 -7 L4 7 M8 -7 L20 7 M24 -7 L36 7 M40 -7 L52 7" stroke="#d85282" stroke-opacity="0.55" stroke-width="2" />
+    <!-- Tsuba (guard) -->
+    <rect x="65" y="-17" width="8" height="34" rx="3.5" fill="url(#gold-habaki)" />
+    <!-- Habaki -->
+    <rect x="73" y="-6.5" width="16" height="13" rx="1.5" fill="url(#gold-habaki)" />
+    <!-- Curved Nagasa (blade) -->
+    <path d="M89 -6.5 C 180 -8, 285 -14, 376 -26 L 392 -20 C 378 -9, 345 -2, 290 2 C 205 6.5, 138 7, 89 6.5 Z" fill="url(#blade-steel)" />
+    <path d="M92 -3 C 185 -5, 285 -11, 374 -22" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1" />
+  </g>
+
+  <!-- Sakura Bough on top right -->
+  <path d="M1292 14 C 1222 28, 1152 54, 1084 88 C 1020 120, 962 144, 888 164 C 844 176, 804 190, 756 208 C 804 180, 844 162, 886 148 C 958 124, 1016 96, 1076 62 C 1144 24, 1212 8, 1292 -2 Z" fill="url(#bark-grad)" />
+  <path d="M1078 76 C 1038 48, 996 30, 954 22 C 920 16, 892 20, 864 32" stroke="url(#bark-grad)" stroke-width="4.5" stroke-linecap="round" />
+  <path d="M976 122 C 952 160, 932 198, 908 232" stroke="url(#bark-grad)" stroke-width="3.6" stroke-linecap="round" />
+
+  <use href="#sakura-bloom" transform="translate(1176 48) scale(1.22) rotate(12)" />
+  <use href="#sakura-bloom" transform="translate(1126 76) scale(0.95) rotate(-18)" opacity="0.92" />
+  <use href="#sakura-bloom" transform="translate(1214 88) scale(0.86) rotate(28)" opacity="0.88" />
+  <use href="#sakura-bloom" transform="translate(1012 42) scale(1.08) rotate(-14)" />
+  <use href="#sakura-bloom" transform="translate(952 24) scale(0.88) rotate(18)" opacity="0.9" />
+  <use href="#sakura-bloom" transform="translate(880 30) scale(0.96) rotate(-24)" />
+  <use href="#sakura-bloom" transform="translate(1022 108) scale(1.22) rotate(8)" />
+  <use href="#sakura-bloom" transform="translate(924 206) scale(1.02) rotate(-16)" />
+  <use href="#sakura-bloom" transform="translate(822 178) scale(1.06) rotate(6)" />
+
+  <!-- Drifting sakura petals -->
+  <use href="#drifting-petal" transform="translate(690 88) scale(0.85) rotate(36)" opacity="0.72" />
+  <use href="#drifting-petal" transform="translate(744 270) scale(0.95) rotate(-28)" opacity="0.75" />
+  <use href="#drifting-petal" transform="translate(1148 292) scale(1.05) rotate(52)" opacity="0.7" />
+  <use href="#drifting-petal" transform="translate(1044 320) scale(0.75) rotate(-55)" opacity="0.58" />
+  <use href="#drifting-petal" transform="translate(620 318) scale(0.72) rotate(24)" opacity="0.52" />
+
+  <!-- Left Content Block -->
+  <!-- Cinnabar Hanko Stamp -->
+  <g transform="translate(64 68)">
+    <rect width="54" height="54" rx="12" fill="#d94e67" fill-opacity="0.16" stroke="#f06e85" stroke-opacity="0.65" stroke-width="1.5" />
+    <text x="27" y="36" text-anchor="middle" fill="#ffd9e2" font-family="'Yu Mincho', 'Hiragino Mincho ProN', Georgia, serif" font-size="22" font-weight="600">脇差</text>
+  </g>
+
+  <text x="134" y="92" fill="#f6a8c4" font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" letter-spacing="3.5">FLOWSEAL ZAPRET · YOZAKURA EDITION</text>
+  <text x="134" y="114" fill="#a89bb3" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="12.5">winws2 + winws · Windows 10/11 x64</text>
+
+  <text x="64" y="192" fill="#fff7fa" font-family="Georgia, 'Cormorant Garamond', 'Times New Roman', serif" font-size="66" font-weight="700" letter-spacing="1.5">WAKIZASHI</text>
+  <text x="64" y="232" fill="#ddd0e4" font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="400">
+    Эстетичная оболочка с Sakura-установщиком для Discord, YouTube и игр
+  </text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(64 268)" font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600">
+    <rect x="0" y="0" width="138" height="34" rx="17" fill="#f58bb1" fill-opacity="0.16" stroke="#f58bb1" stroke-opacity="0.48" />
+    <text x="69" y="21.5" text-anchor="middle" fill="#ffdbe8">v1.0.0 Release</text>
+
+    <rect x="150" y="0" width="166" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.16" />
+    <text x="233" y="21.5" text-anchor="middle" fill="#efe6f3">Flowseal 2.0 + 1.x</text>
+
+    <rect x="328" y="0" width="184" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.16" />
+    <text x="420" y="21.5" text-anchor="middle" fill="#efe6f3">YouTube Previews &amp; WS</text>
+
+    <rect x="524" y="0" width="142" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.16" />
+    <text x="595" y="21.5" text-anchor="middle" fill="#efe6f3">Tunnel Guard</text>
+  </g>
+</svg>

@@ -1,0 +1,1394 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const { EventEmitter } = require('node:events');
+
+const {
+  STRATEGIES,
+  VIDEO_HOSTS,
+  parseSocketAddr,
+  tokenize,
+  compile,
+  openBundle,
+  discoverStrategies,
+  naturalSortStrategies,
+  readUserLists,
+  writeUserLists,
+  previewStrategy,
+  labelsFor,
+  recommend,
+  createEngine,
+} = require('./engine.cjs');
+const {
+  createStore,
+  DEFAULT_CONFIG,
+  exportBackupObject,
+  parseBackupObject,
+} = require('./store.cjs');
+const { renderAppIconPng, renderTrayIconPng, buildIcoBuffer } = require('./icons.cjs');
+const {
+  RELEASE_CATALOG,
+  RELEASE_SHA256,
+  listInstalledReleases,
+  downloadFlowsealRelease,
+  checkFlowsealLatest,
+} = require('./downloader.cjs');
+const { TASK_NAME, getAutostartStatus, setAutostart } = require('./autostart.cjs');
+const { redactPaths, runHealthCheck, formatDiagnosticReport } = require('./diagnostics.cjs');
+const {
+  YTIMG_DOMAINS,
+  parseManagedHostsStatus,
+  applyManagedHostsContent,
+  removeManagedHostsContent,
+  probeYtimgIps,
+} = require('./ytimg-fix.cjs');
+const { checkElevated, relaunchElevated } = require('./elevation.cjs');
+const {
+  validateInstallDir,
+  copyDirectoryWithProgress,
+  stopOtherInstances,
+  createWindowsShortcuts,
+  runInstallPipeline,
+} = require('./installer-backend.cjs');
+const {
+  parseTasklistCsv,
+  classifyProcesses,
+  parseTunnelAdaptersJson,
+  parseProxyRegistry,
+  scanConflicts,
+} = require('./conflicts.cjs');
+const { isSameLocalFileUrl } = require('./url-guard.cjs');
+
+const FIXTURE_SCRIPT = [
+  '@echo off',
+  'set "BIN=%~dp0bin\\"',
+  'set "LISTS=%~dp0lists\\"',
+  'set "LUA=%~dp0lua\\"',
+  'start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,%GameFilterTCP% --wf-udp-out=443,19294-19344,%GameFilterUDP% %YoutubeWSOptions% --lua-init=@%LUA%zapret-lib.lua ^',
+  '--template=i --name="Discord Voice" --filter-udp=19294-19344 --filter-l7=discord,stun --new ^',
+  '--template=i --name="Discord Media" --filter-tcp=2053 --hostlist-domains=discord.media --new ^',
+  '--template=i --name=Youtube --filter-udp=443 --hostlist="%LISTS%list-google.txt" --new ^',
+  '--template=i --name="Domain Quic" --filter-udp=443 --hostlist="%LISTS%list-general.txt" --new ^',
+  '--template=i --name="Domain TLS" --filter-tcp=80,443 --hostlist="%LISTS%list-general.txt" --hostlist="%LISTS%list-general-user.txt" --hostlist-exclude="%LISTS%list-exclude.txt" --hostlist-exclude="%LISTS%list-exclude-user.txt" --new ^',
+  '%YoutubeWSProfile% ^',
+  '--template=i --name=Ipset --filter-tcp=80,443 --ipset="%LISTS%ipset-all.txt" --new ^',
+  '--template=i --name="GameFilter TCP" --filter-tcp=%GameFilterTCP% --ipset="%LISTS%ipset-all.txt" --new ^',
+  '--template=i --name="GameFilter UDP" --filter-udp=%GameFilterUDP% --ipset="%LISTS%ipset-all.txt"',
+].join('\r\n');
+
+const V1_FIXTURE_SCRIPT = [
+  '@echo off',
+  'set "BIN=%~dp0bin\\"',
+  'set "LISTS=%~dp0lists\\"',
+  'start "zapret: %~n0" /min "%BIN%winws.exe" --wf-tcp=80,443,2053,%GameFilterTCP% --wf-udp=443,19294-19344,%GameFilterUDP% ^',
+  '--filter-udp=443 --hostlist="%LISTS%list-general.txt" --hostlist-exclude="%LISTS%list-exclude.txt" --dpi-desync=fake --dpi-desync-fake-quic="%BIN%quic_initial_www_google_com.bin" --new ^',
+  '--filter-udp=19294-19344 --filter-l7=discord,stun --dpi-desync=fake --dpi-desync-fake-discord="%BIN%ACTIVE_DISCORD_UDP.bin" --new ^',
+  '--filter-tcp=2053 --hostlist-domains=discord.media --dpi-desync=multisplit --new ^',
+  '--filter-tcp=443 --hostlist="%LISTS%list-google.txt" --dpi-desync=multisplit --dpi-desync-split-seqovl-pattern="%BIN%tls_clienthello_www_google_com.bin" --new ^',
+  '--filter-tcp=80,443 --hostlist="%LISTS%list-general.txt" --dpi-desync=multisplit --new ^',
+  '--filter-tcp=%GameFilterTCP% --ipset="%LISTS%ipset-all.txt" --dpi-desync=multisplit --new ^',
+  '--filter-udp=%GameFilterUDP% --ipset="%LISTS%ipset-all.txt" --dpi-desync=fake',
+].join('\r\n');
+
+function createSyntheticBundleDir(extraStrategies = [], opts = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-bundle-'));
+  fs.mkdirSync(path.join(tmpDir, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, 'lua'), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, 'lists'), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(tmpDir, 'service.bat'),
+    `@echo off\r\nset "LOCAL_VERSION=${opts.version || '2.0.0'}"\r\n`
+  );
+  for (const rel of [
+    'bin/winws2.exe',
+    'bin/WinDivert64.sys',
+    'bin/WinDivert.dll',
+    'bin/cygwin1.dll',
+    'lua/blobs.lua',
+    'lua/zapret-lib.lua',
+    'lua/zapret-antidpi.lua',
+  ]) {
+    fs.writeFileSync(path.join(tmpDir, rel), 'stub');
+  }
+  if (opts.withYoutubeWsLua) {
+    fs.writeFileSync(path.join(tmpDir, 'lua/wssize-compensate.lua'), 'stub');
+    fs.writeFileSync(path.join(tmpDir, 'lua/wssize-retry.lua'), 'stub');
+  }
+  const script = opts.script || FIXTURE_SCRIPT;
+  fs.writeFileSync(path.join(tmpDir, 'general.bat'), script);
+  for (const name of extraStrategies) {
+    fs.writeFileSync(path.join(tmpDir, name), script);
+  }
+  return tmpDir;
+}
+
+function createSyntheticV1BundleDir(extraStrategies = [], version = '1.10.4') {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-v1-bundle-'));
+  fs.mkdirSync(path.join(tmpDir, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, 'lists'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, 'service.bat'),
+    `@echo off\r\nset "LOCAL_VERSION=${version}"\r\n`
+  );
+  for (const rel of [
+    'bin/winws.exe',
+    'bin/WinDivert64.sys',
+    'bin/WinDivert.dll',
+    'bin/cygwin1.dll',
+  ]) {
+    fs.writeFileSync(path.join(tmpDir, rel), 'stub');
+  }
+  fs.writeFileSync(path.join(tmpDir, 'general.bat'), V1_FIXTURE_SCRIPT);
+  for (const name of extraStrategies) {
+    fs.writeFileSync(path.join(tmpDir, name), V1_FIXTURE_SCRIPT);
+  }
+  return tmpDir;
+}
+
+function makeFakeRealContext({ delayMs = 2, passFn } = {}) {
+  let nextPid = 4200;
+  let seq = 0;
+  return () => ({
+    tasklistPath: 'tasklist.exe',
+    async ensureIdle() {},
+    async startProcess(_bundle, _setup, strategy) {
+      const child = new EventEmitter();
+      child.pid = (nextPid += 1);
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => {
+        child.exitCode = 0;
+        child.emit('exit', 0);
+      };
+      child.strategy = strategy;
+      return child;
+    },
+    async probe(setup, label) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      seq += 1;
+      if (typeof passFn === 'function') {
+        return passFn({ setup, label, seq });
+      }
+      return 45;
+    },
+    async sampleMetrics() {
+      return { memoryMb: 18.4, cpuPercent: 0.2 };
+    },
+  });
+}
+
+function compileProfile(profile, gameStr = '192.0.2.42:27015') {
+  const game = gameStr ? parseSocketAddr(gameStr) : null;
+  return compile(FIXTURE_SCRIPT, profile, game);
+}
+
+test('games_do_not_include_web_or_general_ipset', () => {
+  const args = compileProfile('games');
+  assert.equal(args.filter((a) => a === '--ipset-ip=192.0.2.42').length, 2);
+  assert.equal(
+    args.some(
+      (a) =>
+        a.includes('ipset-all.txt') ||
+        a.startsWith('--hostlist=') ||
+        a === '--name=Discord Voice'
+    ),
+    false
+  );
+  assert.throws(() => compile(FIXTURE_SCRIPT, 'games', null), /IP и порт/);
+});
+
+test('video_and_chat_are_scoped', () => {
+  const video = compileProfile('video');
+  assert.equal(video.includes('--name=Youtube'), true);
+  assert.equal(video.filter((a) => a === VIDEO_HOSTS).length, 2);
+  assert.equal(
+    video.some(
+      (a) =>
+        a.includes('Discord') ||
+        a.includes('list-general') ||
+        a.includes('ipset-all')
+    ),
+    false
+  );
+
+  const chat = compileProfile('chat');
+  assert.equal(chat.includes('--name=Discord Voice'), true);
+  assert.equal(
+    chat.some((a) => a.startsWith('--hostlist-domains=discord.com,')),
+    true
+  );
+  assert.equal(
+    chat.some((a) => a.includes('Youtube') || a.includes('list-google')),
+    false
+  );
+});
+
+test('all_without_game_does_not_enable_game_rules', () => {
+  const args = compile(FIXTURE_SCRIPT, 'all', null);
+  assert.equal(args.some((a) => a.includes('ipset-all.txt')), true);
+  assert.equal(args.some((a) => a.includes('GameFilter')), false);
+  assert.equal(
+    args.some((a) => a === '%YoutubeWSOptions%' || a === '%YoutubeWSProfile%'),
+    false
+  );
+});
+
+test('reject_unrecognized_syntax', () => {
+  assert.throws(
+    () =>
+      compile(
+        FIXTURE_SCRIPT.replace('--template=i', '--template=j'),
+        'all',
+        null
+      ),
+    /шаблон/
+  );
+  assert.throws(
+    () => compile(FIXTURE_SCRIPT.replace('%LISTS%', '%UNKNOWN%'), 'all', null),
+    /переменная/
+  );
+  assert.throws(() => tokenize('--name="Unclosed'), /Кавычки/);
+});
+
+test('parseSocketAddr validates IPv4, IPv6, ports, unspecified and multicast', () => {
+  const v4 = parseSocketAddr(' 192.0.2.10:27015 ');
+  assert.deepEqual(v4, { ip: '192.0.2.10', port: 27015, family: 4 });
+
+  const v6 = parseSocketAddr('[2001:db8::1]:443');
+  assert.deepEqual(v6, { ip: '2001:db8::1', port: 443, family: 6 });
+
+  for (const invalid of [
+    '',
+    '192.0.2.10',
+    '192.0.2.10:0',
+    '192.0.2.10:65536',
+    '192.0.2.10:abc',
+    '0.0.0.0:27015',
+    '224.0.0.1:27015',
+    '239.255.255.250:1900',
+    '[::]:27015',
+    '[0:0:0:0:0:0:0:0]:27015',
+    '[ff02::1]:27015',
+    '2001:db8::1:443',
+    'not-an-ip:27015',
+  ]) {
+    assert.throws(() => parseSocketAddr(invalid), /IP:порт/, `Expected fail for ${invalid}`);
+  }
+});
+
+test('recommends_only_when_all_targets_pass_twice', () => {
+  const sample = (strategy, pairs) => ({
+    strategy,
+    checks: pairs.map(([passes, latencyMs]) => ({
+      label: 'Test',
+      passes,
+      latencyMs,
+    })),
+  });
+
+  const baseline = sample('off', [
+    [0, null],
+    [2, 10],
+  ]);
+  const partial = sample('partial', [
+    [1, 1],
+    [2, 1],
+  ]);
+  const slow = sample('slow', [
+    [2, 99],
+    [2, 20],
+  ]);
+  const fast = sample('fast', [
+    [2, 20],
+    [2, 20],
+  ]);
+
+  assert.equal(recommend(baseline, [partial, fast, slow]), 'fast');
+  assert.equal(recommend(baseline, [partial]), null);
+});
+
+test('does_not_recommend_if_baseline_works', () => {
+  const baseline = {
+    strategy: 'Без Zapret',
+    checks: [{ label: 'Test', passes: 2, latencyMs: 99 }],
+  };
+  const candidate = {
+    strategy: 'fast',
+    checks: [{ label: 'Test', passes: 2, latencyMs: 10 }],
+  };
+  assert.equal(recommend(baseline, [candidate]), null);
+});
+
+test('engine_recommends_then_starts_and_stops_with_metrics', async () => {
+  const bundleDir = createSyntheticBundleDir([
+    'general (ALT).bat',
+    'general (ALT2).bat',
+    'general (ALT3).bat',
+  ]);
+  try {
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 25,
+      contextFactory: makeFakeRealContext({
+        delayMs: 2,
+        passFn: ({ label, seq }) => {
+          // Baseline (first 2 probes) fails, general.bat partially fails, ALT & ALT2 pass
+          if (seq <= 2) return null;
+          if (seq <= 4) return seq === 3 ? 50 : null;
+          if (label === 'Игра · TCP') return seq <= 6 ? 25 : 40;
+          return 45;
+        },
+      }),
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.autotest({ folder: bundleDir, profile: 'games', game: '192.0.2.10:27015' });
+
+    const trialEvents = events.filter((e) => e.type === 'trial');
+    const doneEvent = events.find((e) => e.type === 'done');
+    assert.equal(trialEvents.length, STRATEGIES.length + 1);
+    assert.ok(doneEvent);
+    assert.equal(doneEvent.recommended, 'general (ALT).bat');
+
+    events.length = 0;
+    await engine.start({
+      folder: bundleDir,
+      profile: 'games',
+      game: '192.0.2.10:27015',
+      strategy: doneEvent.recommended,
+    });
+
+    const activeEvent = events.find((e) => e.type === 'active');
+    assert.ok(activeEvent);
+    assert.equal(activeEvent.pid > 0, true);
+    assert.equal(activeEvent.executable, 'winws2.exe');
+    assert.equal(engine.getSnapshot().status, 'active');
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(
+      events.some((e) => e.type === 'metrics' && e.memoryMb === 18.4),
+      true
+    );
+
+    await engine.stop();
+    assert.equal(
+      events.some((e) => e.type === 'stopped'),
+      true
+    );
+    assert.equal(engine.getSnapshot().status, 'off');
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('full_autotest_tests_all_bundle_strategies', async () => {
+  const bundleDir = createSyntheticBundleDir([
+    'general (ALT).bat',
+    'general (ALT2).bat',
+    'general (ALT3).bat',
+    'general (ALT4).bat',
+    'general (FAKE TLS AUTO).bat',
+  ]);
+  try {
+    let curStrat = '';
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      contextFactory: () => {
+        const ctx = baseFactory();
+        const origStart = ctx.startProcess.bind(ctx);
+        ctx.startProcess = async (b, setup, strat, sig) => {
+          curStrat = strat;
+          return origStart(b, setup, strat, sig);
+        };
+        ctx.probe = async () => (curStrat === 'general (ALT).bat' ? 42 : null);
+        return ctx;
+      },
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.autotest({ folder: bundleDir, profile: 'video', autotestMode: 'full' });
+
+    const trialEvents = events.filter((e) => e.type === 'trial');
+    const doneEvent = events.find((e) => e.type === 'done');
+    assert.equal(trialEvents.length, 6 + 1);
+    assert.equal(doneEvent.recommended, 'general (ALT).bat');
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('cancelled_worker_exits_without_probing', async () => {
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat']);
+  try {
+    const engine = createEngine({
+      platform: 'win32',
+      contextFactory: makeFakeRealContext({ delayMs: 40 }),
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    const task = engine.autotest({ folder: bundleDir, profile: 'all' });
+    await engine.stop();
+    await task;
+
+    assert.equal(
+      events.some((e) => e.type === 'trial'),
+      false
+    );
+    assert.equal(
+      events.some((e) => e.type === 'done'),
+      false
+    );
+    assert.equal(
+      events.some((e) => e.type === 'stopped'),
+      true
+    );
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('bundle_validation_and_optional_user_lists', () => {
+  const tmpDir = createSyntheticBundleDir();
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'lists', 'list-general-user.txt'), '');
+
+    const bundle = openBundle(tmpDir);
+    const args = bundle.args('general.bat', 'all', null);
+    assert.equal(args.some((a) => a.includes('list-general-user.txt')), true);
+    assert.equal(args.some((a) => a.includes('list-exclude-user.txt')), false);
+
+    fs.writeFileSync(path.join(tmpDir, 'service.bat'), 'set "LOCAL_VERSION=3.0.0"\n');
+    assert.throws(() => openBundle(tmpDir), /Неподдерживаемая версия Flowseal/);
+
+    fs.writeFileSync(path.join(tmpDir, 'service.bat'), 'set "LOCAL_VERSION=2.0.0"\n');
+    fs.unlinkSync(path.join(tmpDir, 'bin', 'WinDivert64.sys'));
+    assert.throws(() => openBundle(tmpDir), /WinDivert64\.sys/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverStrategies and naturalSortStrategies order ALT variants properly', () => {
+  const sorted = naturalSortStrategies([
+    'general (FAKE TLS AUTO).bat',
+    'general (ALT10).bat',
+    'general (ALT2).bat',
+    'general.bat',
+    'general (ALT).bat',
+  ]);
+  assert.deepEqual(sorted, [
+    'general.bat',
+    'general (ALT).bat',
+    'general (ALT2).bat',
+    'general (ALT10).bat',
+    'general (FAKE TLS AUTO).bat',
+  ]);
+
+  const tmpDir = createSyntheticBundleDir([
+    'general (ALT10).bat',
+    'general (ALT2).bat',
+    'general (FAKE TLS AUTO).bat',
+  ]);
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'service.bat'), '@echo off\r\nset "LOCAL_VERSION=2.0.0"\r\n');
+    fs.writeFileSync(path.join(tmpDir, 'general (BROKEN).bat'), 'echo not a winws script');
+    const found = discoverStrategies(tmpDir);
+    assert.deepEqual(found, [
+      'general.bat',
+      'general (ALT2).bat',
+      'general (ALT10).bat',
+      'general (FAKE TLS AUTO).bat',
+    ]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('readUserLists and writeUserLists work inside validated bundle only', () => {
+  const tmpDir = createSyntheticBundleDir();
+  try {
+    const empty = readUserLists(tmpDir);
+    assert.equal(empty.include, '');
+    assert.equal(empty.exclude, '');
+
+    const saved = writeUserLists(tmpDir, {
+      include: ' example.com \n\n  sub.example.org\n',
+      exclude: 'intranet.local\n',
+    });
+    assert.deepEqual(saved, { ok: true, includeCount: 2, excludeCount: 1 });
+
+    const reloaded = readUserLists(tmpDir);
+    assert.equal(reloaded.include, 'example.com\r\nsub.example.org\r\n');
+    assert.equal(reloaded.exclude, 'intranet.local\r\n');
+
+    assert.throws(() => writeUserLists(path.join(tmpDir, 'missing'), { include: 'a.com' }));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('store persists, sanitizes, and falls back to FLOWSEAL_DIR', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-store-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const store = createStore(cfgPath, { FLOWSEAL_DIR: '/tmp/flowseal' });
+    const initial = store.load();
+    assert.equal(initial.folder, '/tmp/flowseal');
+    assert.equal(initial.profile, DEFAULT_CONFIG.profile);
+
+    store.save({
+      profile: 'games',
+      autotestMode: 'full',
+      minimizeToTray: false,
+      autoRestart: true,
+      gamePresets: [{ id: '1', name: 'CS2', addr: '192.0.2.10:27015' }],
+    });
+
+    const store2 = createStore(cfgPath, {});
+    const reloaded = store2.load();
+    assert.equal(reloaded.profile, 'games');
+    assert.equal(reloaded.autotestMode, 'full');
+    assert.equal(reloaded.minimizeToTray, false);
+    assert.equal(reloaded.autoRestart, true);
+    assert.deepEqual(reloaded.gamePresets, [{ id: '1', name: 'CS2', addr: '192.0.2.10:27015' }]);
+
+    // Corrupt values fall back safely
+    fs.writeFileSync(cfgPath, JSON.stringify({ profile: 'invalid', autotestMode: 'bogus' }));
+    const sanitized = store2.load();
+    assert.equal(sanitized.profile, 'all');
+    assert.equal(sanitized.autotestMode, 'fast');
+
+    // Extended settings persist, migrate legacy accents, and sanitize invalid values
+    store2.save({
+      theme: 'light',
+      accent: 'lavender',
+      fontStyle: 'serif',
+      youtubeWsMode: 'ws-disorder2',
+      demo: true,
+      sakuraPetals: false,
+      hotkey: 'Alt+Shift+Z',
+      hotkeyEnabled: false,
+      autoStart: true,
+      startMinimized: true,
+      autoConnectOnLaunch: true,
+      notifications: false,
+      soundEnabled: true,
+      compactMode: true,
+    });
+    const ext = createStore(cfgPath, {}).load();
+    assert.equal(ext.theme, 'light');
+    assert.equal(ext.accent, 'sakura');
+    assert.equal(ext.fontStyle, 'serif');
+    assert.equal(ext.youtubeWsMode, 'ws-disorder2');
+    assert.equal(Object.hasOwn(ext, 'demo'), false);
+    assert.equal(ext.sakuraPetals, false);
+    assert.equal(ext.hotkey, 'Alt+Shift+Z');
+    assert.equal(ext.hotkeyEnabled, false);
+    assert.equal(ext.autoStart, true);
+    assert.equal(ext.startMinimized, true);
+    assert.equal(ext.autoConnectOnLaunch, true);
+    assert.equal(ext.notifications, false);
+    assert.equal(ext.soundEnabled, true);
+    assert.equal(ext.compactMode, true);
+
+    store2.save({ accent: 'mint', fontStyle: 'modern', youtubeWsMode: 'ws-fake' });
+    assert.equal(store2.get().accent, 'matcha');
+    assert.equal(store2.get().fontStyle, 'modern');
+    assert.equal(store2.get().youtubeWsMode, 'ws-fake');
+
+    store2.save({
+      theme: 'neon',
+      accent: 'red',
+      fontStyle: 'comic',
+      youtubeWsMode: 'broken',
+      hotkey: 'F12',
+    });
+    const clamped = store2.get();
+    assert.equal(clamped.theme, 'dark');
+    assert.equal(clamped.accent, 'sakura');
+    assert.equal(clamped.fontStyle, 'editorial');
+    assert.equal(clamped.youtubeWsMode, 'ws-disorder');
+    assert.equal(clamped.hotkey, 'CommandOrControl+Shift+Z');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('autostart invokes schtasks on win32 and rejects non-win32', async () => {
+  const nonWin = await getAutostartStatus({ platform: 'darwin' });
+  assert.deepEqual(nonWin, { supported: false, enabled: false });
+
+  const nonWinSet = await setAutostart(true, { platform: 'darwin' });
+  assert.equal(nonWinSet.ok, false);
+
+  const calls = [];
+  const fakeExec = (cmd, args, _opts, cb) => {
+    calls.push({ cmd, args });
+    cb(null, 'SUCCESS', '');
+  };
+
+  const q = await getAutostartStatus({ platform: 'win32', execFileImpl: fakeExec });
+  assert.deepEqual(q, { supported: true, enabled: true });
+  assert.equal(calls[0].cmd, 'schtasks.exe');
+  assert.deepEqual(calls[0].args, ['/Query', '/TN', TASK_NAME]);
+
+  const en = await setAutostart(true, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\Zapret Control.exe',
+    execFileImpl: fakeExec,
+  });
+  assert.deepEqual(en, { ok: true, enabled: true });
+  assert.equal(calls[1].args.includes('/Create'), true);
+  assert.equal(calls[1].args.includes('HIGHEST'), true);
+  assert.equal(calls[1].args.includes('"C:\\Program Files\\Zapret Control.exe" --autostart'), true);
+
+  const dis = await setAutostart(false, { platform: 'win32', execFileImpl: fakeExec });
+  assert.deepEqual(dis, { ok: true, enabled: false });
+  assert.deepEqual(calls[2].args, ['/Delete', '/TN', TASK_NAME, '/F']);
+});
+
+test('diagnostics redacts user paths, runs health check, and formats report', async () => {
+  assert.equal(
+    redactPaths('C:\\Users\\Alice\\zapret and /Users/alice/docs and /home/bob/x'),
+    'C:\\Users\\***\\zapret and /Users/***/docs and /home/***/x'
+  );
+
+  const health = await runHealthCheck({ platform: 'darwin', folder: '' });
+  assert.equal(health.items.length, 7);
+  assert.equal(health.items.some((i) => i.id === 'tunnels'), true);
+  assert.equal(health.items.some((i) => i.id === 'endpoints' && i.status === 'info'), true);
+
+  const report = formatDiagnosticReport({
+    platform: 'win32',
+    osRelease: '10.0.22631',
+    config: { profile: 'all', youtubeWsMode: 'ws-disorder2', folder: 'C:\\Users\\Alice\\zapret' },
+    snapshot: { status: 'off', executable: 'winws2.exe', trials: [] },
+    health,
+    logs: [{ time: '2026-12-07T00:00:00Z', message: 'Opened /Users/alice/zapret' }],
+  });
+  assert.equal(report.includes('Alice'), false);
+  assert.equal(report.includes('alice'), false);
+  assert.equal(report.includes('***'), true);
+  assert.equal(report.includes('Wakizashi'), true);
+  assert.equal(report.includes('ws-disorder2'), true);
+  assert.equal(report.includes('Проверка окружения'), true);
+});
+
+test('checkFlowsealLatest detects current 2.0.0 vs newer GitHub tag', async () => {
+  const upToDate = await checkFlowsealLatest({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: '2.0.0',
+        published_at: '2026-01-01T00:00:00Z',
+        html_url: 'https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0',
+      }),
+    }),
+  });
+  assert.equal(upToDate.isUpToDate, true);
+  assert.equal(upToDate.latestTag, '2.0.0');
+
+  const newer = await checkFlowsealLatest({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v2.1.0',
+        published_at: '2026-06-01T00:00:00Z',
+        html_url: 'https://github.com/Flowseal/zapret-discord-youtube/releases/tag/v2.1.0',
+      }),
+    }),
+  });
+  assert.equal(newer.isUpToDate, false);
+  assert.equal(newer.latestTag, 'v2.1.0');
+  assert.equal(newer.note.includes('v2.1.0'), true);
+});
+
+test('icons produce valid PNG signatures and multi-entry ICO header', () => {
+  const png = renderAppIconPng(64);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  const tray = renderTrayIconPng('active', 32);
+  assert.deepEqual([...tray.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  const ico = buildIcoBuffer([16, 32, 256]);
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.equal(ico.readUInt16LE(4), 3);
+  assert.equal(ico[6], 16);
+  assert.equal(ico[6 + 16], 32);
+  assert.equal(ico[6 + 32], 0); // 256 encoded as 0 in ICO dir entry
+});
+
+test('downloader rejects SHA-256 mismatch and handles valid archive when hash matches', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-dl-'));
+  try {
+    const destDir = path.join(tmpDir, 'out');
+    const badBytes = Buffer.from('not-a-valid-release-zip');
+
+    const badFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Map([['content-length', String(badBytes.length)]]),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(badBytes);
+          controller.close();
+        },
+      }),
+    });
+
+    await assert.rejects(
+      () => downloadFlowsealRelease({ destDir, fetchImpl: badFetch }),
+      /SHA-256/
+    );
+
+    const srcBundle = createSyntheticBundleDir(['general (ALT).bat']);
+    try {
+      const zipFile = path.join(tmpDir, 'release.zip');
+      if (process.platform !== 'win32') {
+        execFileSync('zip', ['-r', '-q', zipFile, '.'], { cwd: srcBundle });
+        const zipBytes = fs.readFileSync(zipFile);
+        const actualHash = crypto.createHash('sha256').update(zipBytes).digest('hex');
+        assert.notEqual(actualHash, RELEASE_SHA256);
+
+        const goodFetch = async () => ({
+          ok: true,
+          status: 200,
+          headers: new Map([['content-length', String(zipBytes.length)]]),
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(zipBytes);
+              controller.close();
+            },
+          }),
+        });
+
+        const stages = [];
+        const res = await downloadFlowsealRelease({
+          destDir,
+          fetchImpl: goodFetch,
+          expectedSha256: actualHash,
+          onProgress: (p) => stages.push(p.stage),
+        });
+        assert.equal(fs.existsSync(path.join(res.path, 'service.bat')), true);
+        assert.deepEqual(res.strategies, ['general.bat', 'general (ALT).bat']);
+        assert.equal(stages.includes('downloading'), true);
+        assert.equal(stages.includes('extracting'), true);
+        assert.equal(stages.includes('done'), true);
+      }
+    } finally {
+      fs.rmSync(srcBundle, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('windowBounds sanitization and config backup export/import roundtrip', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-bkp-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const store = createStore(cfgPath, {});
+    store.load();
+
+    store.save({
+      profile: 'video',
+      accent: 'ice',
+      windowBounds: { x: 100, y: 120, width: 1200, height: 800 },
+    });
+    assert.deepEqual(store.get().windowBounds, { x: 100, y: 120, width: 1200, height: 800 });
+
+    // Too small bounds rejected
+    store.save({ windowBounds: { x: 0, y: 0, width: 400, height: 300 } });
+    assert.equal(store.get().windowBounds, null);
+
+    const backup = exportBackupObject(store.get());
+    assert.equal(backup.schema, 'wakizashi-backup');
+    assert.equal(backup.version, 1);
+    assert.equal('windowBounds' in backup.config, false);
+
+    const parsed = parseBackupObject(JSON.stringify(backup));
+    assert.equal(parsed.profile, 'video');
+    assert.equal(parsed.accent, 'indigo');
+
+    // Legacy sakura-gate-backup and zapret-control-backup schemas also accepted
+    const legacy = parseBackupObject(
+      JSON.stringify({
+        schema: 'zapret-control-backup',
+        version: 1,
+        config: { profile: 'chat', accent: 'mint' },
+      })
+    );
+    assert.equal(legacy.profile, 'chat');
+    assert.equal(legacy.accent, 'matcha');
+
+    const legacySakura = parseBackupObject(
+      JSON.stringify({
+        schema: 'sakura-gate-backup',
+        version: 1,
+        config: { profile: 'all', accent: 'sakura' },
+      })
+    );
+    assert.equal(legacySakura.profile, 'all');
+
+    const legacyWakuzashi = parseBackupObject(
+      JSON.stringify({
+        schema: 'wakuzashi-backup',
+        version: 1,
+        config: { profile: 'games', accent: 'vermilion' },
+      })
+    );
+    assert.equal(legacyWakuzashi.profile, 'games');
+    assert.equal(legacyWakuzashi.accent, 'vermilion');
+    assert.equal(legacySakura.accent, 'sakura');
+
+    assert.throws(() => parseBackupObject('{not-json'), /JSON/);
+    assert.throws(() => parseBackupObject(JSON.stringify({ schema: 'other', version: 1 })), /формат/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('onlyStrategy tests single candidate and restartActive restarts cleanly', async () => {
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat', 'general (EXP).bat']);
+  try {
+    let curStrat = '';
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      contextFactory: () => {
+        const ctx = baseFactory();
+        const origStart = ctx.startProcess.bind(ctx);
+        ctx.startProcess = async (b, setup, strat, sig) => {
+          curStrat = strat;
+          return origStart(b, setup, strat, sig);
+        };
+        ctx.probe = async () => (curStrat === 'general (EXP).bat' ? 37 : null);
+        return ctx;
+      },
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.autotest({
+      folder: bundleDir,
+      profile: 'chat',
+      onlyStrategy: 'general (EXP).bat',
+    });
+
+    const trials = events.filter((e) => e.type === 'trial');
+    const done = events.find((e) => e.type === 'done');
+    assert.equal(trials.length, 2);
+    assert.equal(trials[0].trial.strategy, 'Без Zapret');
+    assert.equal(trials[1].trial.strategy, 'general (EXP).bat');
+    assert.equal(done.recommended, 'general (EXP).bat');
+
+    events.length = 0;
+    await engine.start({ folder: bundleDir, profile: 'chat', strategy: 'general (EXP).bat' });
+    assert.equal(engine.getSnapshot().status, 'active');
+
+    const restarted = await engine.restartActive();
+    assert.deepEqual(restarted, { ok: true });
+    assert.equal(engine.getSnapshot().status, 'active');
+    assert.equal(events.filter((e) => e.type === 'active').length, 2);
+
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('previewStrategy compiles args from bundle and rejects missing folder', () => {
+  const missing = previewStrategy({ folder: '', profile: 'all', strategy: 'general.bat' });
+  assert.equal(missing.ok, false);
+
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat']);
+  try {
+    const res = previewStrategy({
+      folder: bundleDir,
+      profile: 'video',
+      strategy: 'general (ALT).bat',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.executable, 'winws2.exe');
+    assert.equal(res.args.includes('--name=Youtube'), true);
+    assert.equal(res.args.some((a) => a.includes('Discord')), false);
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('v1 legacy bundle compiles winws.exe arguments across all profiles', () => {
+  const v1Dir = createSyntheticV1BundleDir(['general (ALT).bat'], '1.10.4');
+  try {
+    const bundle = openBundle(v1Dir);
+    assert.equal(bundle.version, '1.10.4');
+    assert.equal(bundle.engineType, 'v1');
+    assert.equal(bundle.executable, 'winws.exe');
+    assert.equal(bundle.strategies.includes('general (ALT).bat'), true);
+
+    const videoArgs = bundle.args('general.bat', 'video', null);
+    assert.equal(videoArgs.some((a) => a.startsWith('--wf-tcp=')), true);
+    assert.equal(videoArgs.some((a) => a.startsWith('--wf-tcp-out=')), false);
+    assert.equal(videoArgs.includes(VIDEO_HOSTS), true);
+    assert.equal(videoArgs.some((a) => a.includes('discord')), false);
+
+    const gameArgs = bundle.args('general.bat', 'games', parseSocketAddr('192.0.2.55:27015'));
+    assert.equal(gameArgs.includes('--ipset-ip=192.0.2.55'), true);
+    assert.equal(gameArgs.includes('--filter-udp=27015'), true);
+    assert.equal(gameArgs.some((a) => a.includes('%')), false);
+  } finally {
+    fs.rmSync(v1Dir, { recursive: true, force: true });
+  }
+});
+
+test('v2 youtubeWsMode expands GooglevideoWS for video/all and skips for disabled/chat', () => {
+  const v2WsDir = createSyntheticBundleDir([], {
+    version: '2.0.0',
+    withYoutubeWsLua: true,
+  });
+  try {
+    const bundle = openBundle(v2WsDir);
+    assert.equal(bundle.hasYoutubeWsLua, true);
+
+    const d2Args = bundle.args('general.bat', 'video', null, { youtubeWsMode: 'ws-disorder2' });
+    assert.equal(d2Args.includes('--wf-tcp-empty=1'), true);
+    assert.equal(d2Args.includes('--name=GooglevideoWS'), true);
+    assert.equal(
+      d2Args.includes('--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero'),
+      true
+    );
+
+    const chatArgs = bundle.args('general.bat', 'chat', null, { youtubeWsMode: 'ws-disorder2' });
+    assert.equal(chatArgs.includes('--name=GooglevideoWS'), false);
+
+    const offArgs = bundle.args('general.bat', 'video', null, { youtubeWsMode: 'disabled' });
+    assert.equal(offArgs.includes('--name=GooglevideoWS'), false);
+    assert.equal(offArgs.includes('--wf-tcp-empty=1'), false);
+  } finally {
+    fs.rmSync(v2WsDir, { recursive: true, force: true });
+  }
+});
+
+test('labelsFor includes YouTube Previews and multi-release listInstalledReleases scans v1+v2', () => {
+  assert.deepEqual(labelsFor('all', null), ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS']);
+  assert.deepEqual(labelsFor('video', null), ['YouTube · HTTPS', 'YouTube · Превью']);
+  assert.equal(RELEASE_CATALOG.length, 3);
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-releases-'));
+  try {
+    const v1Dest = path.join(userDataDir, 'flowseal-1.10.4', 'zapret-discord-youtube-1.10.4');
+    fs.mkdirSync(path.join(v1Dest, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(v1Dest, 'lists'), { recursive: true });
+    fs.writeFileSync(path.join(v1Dest, 'service.bat'), '@echo off\r\nset "LOCAL_VERSION=1.10.4"\r\n');
+    for (const rel of ['bin/winws.exe', 'bin/WinDivert64.sys', 'bin/WinDivert.dll', 'bin/cygwin1.dll']) {
+      fs.writeFileSync(path.join(v1Dest, rel), 'stub');
+    }
+    fs.writeFileSync(path.join(v1Dest, 'general.bat'), V1_FIXTURE_SCRIPT);
+
+    const list = listInstalledReleases(userDataDir);
+    const v2 = list.find((r) => r.id === '2.0.0');
+    const v1 = list.find((r) => r.id === '1.10.4');
+    assert.equal(v2.installed, false);
+    assert.equal(v1.installed, true);
+    assert.equal(v1.strategiesCount, 1);
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('ytimg-fix manages hosts idempotently and probes IPs safely', async () => {
+  const original = '127.0.0.1 localhost\n# User comment\n10.0.0.1 custom.local\n';
+  const applied = applyManagedHostsContent(original, '142.251.147.6');
+  assert.equal(applied.includes('10.0.0.1 custom.local'), true);
+  for (const domain of YTIMG_DOMAINS) {
+    assert.equal(applied.includes(`142.251.147.6 ${domain}`), true);
+  }
+  const st1 = parseManagedHostsStatus(applied);
+  assert.deepEqual(st1, { active: true, ip: '142.251.147.6', domains: [...YTIMG_DOMAINS] });
+
+  // Updating IP replaces the block cleanly without duplication
+  const reapplied = applyManagedHostsContent(applied, '192.178.41.6');
+  assert.equal(reapplied.includes('142.251.147.6'), false);
+  assert.equal(parseManagedHostsStatus(reapplied).ip, '192.178.41.6');
+
+  const removed = removeManagedHostsContent(reapplied);
+  assert.equal(parseManagedHostsStatus(removed).active, false);
+  assert.equal(removed.includes('10.0.0.1 custom.local'), true);
+
+  // Legacy Wakuzashi hosts markers are also recognized and cleaned up
+  const legacyHosts = `127.0.0.1 localhost\n# >>> Wakuzashi YouTube Previews >>>\n142.251.147.6 i.ytimg.com\n# <<< Wakuzashi YouTube Previews <<<\n`;
+  assert.equal(parseManagedHostsStatus(legacyHosts).active, true);
+  assert.equal(parseManagedHostsStatus(removeManagedHostsContent(legacyHosts)).active, false);
+
+  assert.throws(() => applyManagedHostsContent(original, '127.0.0.1\nevil.com'), /IPv4/);
+
+  const probeRes = await probeYtimgIps({
+    platform: 'win32',
+    resolve4Impl: async () => ['142.251.147.6'],
+    execFileImpl: (_cmd, args, _opts, cb) => {
+      const resolveArg = args[args.indexOf('--resolve') + 1] || '';
+      if (resolveArg.endsWith(':142.251.147.6')) {
+        cb(null, '200', '');
+      } else {
+        cb(new Error('timeout'), '000', '');
+      }
+    },
+  });
+  assert.equal(probeRes.recommendedIp, '142.251.147.6');
+  assert.equal(probeRes.results[0].ok, true);
+});
+
+test('elevation checks PowerShell admin role with fltmc fallback and handles UAC cancel', async () => {
+  const isAdm = await checkElevated({
+    platform: 'win32',
+    execFileImpl: (_cmd, _args, _opts, cb) => cb(null, 'True\r\n', ''),
+  });
+  assert.equal(isAdm, true);
+
+  const notAdm = await checkElevated({
+    platform: 'win32',
+    execFileImpl: (cmd, _args, _opts, cb) => {
+      if (cmd.endsWith('powershell.exe')) cb(new Error('ps blocked'), '', 'blocked');
+      else cb(new Error('access denied'), '', '');
+    },
+  });
+  assert.equal(notAdm, false);
+
+  const canceled = await relaunchElevated({
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\Wakizashi\\Wakizashi.exe',
+    execFileImpl: (_cmd, _args, _opts, cb) =>
+      cb(new Error('The operation was canceled by the user. (1223)'), '', ''),
+  });
+  assert.equal(canceled.ok, false);
+  assert.equal(canceled.canceled, true);
+
+  const ok = await relaunchElevated({
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\Wakizashi\\Wakizashi.exe',
+    execFileImpl: (_cmd, _args, _opts, cb) => cb(null, '', ''),
+  });
+  assert.deepEqual(ok, { ok: true });
+});
+
+test('installer backend validates dir, copies payload with progress, and pre-populates config', async () => {
+  assert.throws(() => validateInstallDir(''), /папку/);
+  assert.throws(() => validateInstallDir('C:\\'), /корень/);
+  assert.equal(validateInstallDir('C:\\Program Files\\Wakizashi\\'), 'C:\\Program Files\\Wakizashi');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-inst-'));
+  try {
+    const payloadDir = path.join(tmpRoot, 'payload');
+    const installDir = path.join(tmpRoot, 'installed');
+    const userDataDir = path.join(tmpRoot, 'userdata');
+    fs.mkdirSync(path.join(payloadDir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(payloadDir, 'Wakizashi.exe'), 'exe-bytes');
+    fs.writeFileSync(path.join(payloadDir, 'Uninstall.exe'), 'uninst-bytes');
+    fs.writeFileSync(path.join(payloadDir, 'resources', 'app.asar'), 'asar-bytes');
+
+    const copyStages = [];
+    const stages = [];
+    const res = await runInstallPipeline({
+      payloadDir,
+      installDir,
+      userDataDir,
+      selectedReleases: ['2.0.0', '1.10.4'],
+      enableAutostart: false,
+      platform: 'darwin',
+      onProgress: (p) => {
+        stages.push(p.stage);
+        if (p.stage === 'copying') copyStages.push(p.percent);
+      },
+      downloadReleaseImpl: async ({ version, destDir }) => {
+        if (version === '1.10.4') {
+          throw new Error('offline');
+        }
+        fs.mkdirSync(destDir, { recursive: true });
+        return {
+          version: '2.0.0',
+          engineType: 'v2',
+          executable: 'winws2.exe',
+          path: destDir,
+          strategies: ['general.bat', 'general (ALT).bat'],
+        };
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(fs.readFileSync(path.join(installDir, 'Wakizashi.exe'), 'utf8'), 'exe-bytes');
+    assert.equal(fs.readFileSync(path.join(installDir, 'resources', 'app.asar'), 'utf8'), 'asar-bytes');
+    assert.equal(copyStages.length > 0, true);
+    assert.equal(stages.includes('prepare'), true);
+    assert.equal(stages.includes('fetching'), true);
+    assert.equal(stages.includes('done'), true);
+    assert.equal(res.installedReleases.length, 1);
+    assert.equal(res.warnings.length, 1);
+
+    const cfg = JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8'));
+    assert.equal(cfg.folder, path.join(userDataDir, 'flowseal-2.0.0'));
+
+    // Also test enableAutostart: true branch (fixes execPath -> exePath reference error)
+    const resAuto = await runInstallPipeline({
+      payloadDir,
+      installDir: path.join(tmpRoot, 'installed-auto'),
+      userDataDir,
+      selectedReleases: [],
+      enableAutostart: true,
+      platform: 'darwin',
+    });
+    assert.equal(resAuto.ok, true);
+    assert.equal(resAuto.warnings.some((w) => w.includes('Автозапуск:')), true);
+
+    // Also test direct copyDirectoryWithProgress abort handling
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => copyDirectoryWithProgress(payloadDir, path.join(tmpRoot, 'aborted'), { signal: ac.signal }),
+      /отменена/
+    );
+
+    // Verify stale folder at resources/app.asar is replaced by real binary file
+    const staleAsarDir = path.join(tmpRoot, 'stale-dest');
+    fs.mkdirSync(path.join(staleAsarDir, 'resources', 'app.asar'), { recursive: true });
+    fs.writeFileSync(path.join(staleAsarDir, 'resources', 'app.asar', 'stale.txt'), 'old');
+    await copyDirectoryWithProgress(payloadDir, staleAsarDir);
+    assert.equal(fs.statSync(path.join(staleAsarDir, 'resources', 'app.asar')).isFile(), true);
+    assert.equal(fs.readFileSync(path.join(staleAsarDir, 'resources', 'app.asar'), 'utf8'), 'asar-bytes');
+
+    // Verify stopOtherInstances only stops targetDir Wakizashi.exe and protects installer child PIDs
+    let psCommand = '';
+    let psEnv = null;
+    await stopOtherInstances({
+      targetDir: 'C:\\Program Files\\Wakizashi',
+      selfExecPath: 'C:\\ProgramData\\WakizashiSetup\\Wakizashi.exe',
+      selfPid: 4242,
+      platform: 'win32',
+      execFileImpl: (cmd, args, opts, cb) => {
+        if (String(cmd).toLowerCase().endsWith('powershell.exe')) {
+          const idx = args.indexOf('-Command');
+          psCommand = idx >= 0 ? args[idx + 1] : '';
+          psEnv = opts?.env || null;
+        }
+        cb(null, '', '');
+      },
+    });
+    assert.equal(psCommand.includes('Get-CimInstance Win32_Process'), true);
+    assert.equal(psCommand.includes('ParentProcessId -ne $selfPid'), true);
+    assert.equal(psCommand.includes('ExecutablePath'), true);
+    assert.equal(psCommand.includes('Get-Process -Name Wakizashi'), false);
+    assert.equal(psEnv?.WAK_SELF_PID, '4242');
+    assert.equal(psEnv?.WAK_SELF_EXE, 'C:\\ProgramData\\WakizashiSetup\\Wakizashi.exe');
+    assert.equal(psEnv?.WAK_TARGET_EXE, 'C:\\Program Files\\Wakizashi\\Wakizashi.exe');
+
+    // Verify Windows shortcuts apply SLDF_RUNAS_USER (0x20) to Wakizashi.lnk entries
+    let capturedScript = '';
+    let capturedEnv = null;
+    await createWindowsShortcuts({
+      installDir: 'C:\\Program Files\\Wakizashi',
+      createDesktop: true,
+      createStartMenu: true,
+      platform: 'win32',
+      execFileImpl: (_cmd, args, opts, cb) => {
+        const idx = args.indexOf('-Command');
+        capturedScript = idx >= 0 ? args[idx + 1] : '';
+        capturedEnv = opts?.env || null;
+        cb(null, '', '');
+      },
+    });
+    assert.equal(capturedScript.includes('function Set-LnkRunAs'), true);
+    assert.equal(capturedScript.includes('$b[0x15] -bor 0x20'), true);
+    assert.equal(capturedScript.includes('Set-LnkRunAs $deskLnk'), true);
+    assert.equal(capturedScript.includes('Set-LnkRunAs $smLnk'), true);
+    assert.equal(capturedEnv?.WAK_DESKTOP, '1');
+    assert.equal(capturedEnv?.WAK_STARTMENU, '1');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('conflicts scanner detects Happ, Sing-Box, foreign winws, adapters, and proxy while ignoring ownPid and WSL', async () => {
+  const csv = [
+    '"winws2.exe","1234","Console","1","12,000 K"',
+    '"winws.exe","9999","Console","1","8,000 K"',
+    '"happ.exe","2345","Console","1","42,000 K"',
+    '"sing-box.exe","2346","Console","1","30,000 K"',
+    '"goodbyedpi.exe","3333","Services","0","4,000 K"',
+    '"AdGuardSvc.exe","4444","Services","0","25,000 K"',
+  ].join('\r\n');
+
+  const entries = parseTasklistCsv(csv);
+  const classified = classifyProcesses(entries, { ownPid: 1234 });
+  assert.deepEqual(
+    classified.dpiApps.map((x) => x.process),
+    ['winws.exe', 'goodbyedpi.exe']
+  );
+  assert.deepEqual(
+    classified.tunnels.map((x) => x.name),
+    ['Happ', 'Sing-Box']
+  );
+  assert.deepEqual(
+    classified.trafficFilters.map((x) => x.name),
+    ['AdGuard']
+  );
+
+  // Single-object Get-NetAdapter JSON + benign WSL adapter exclusion
+  const singleAdapter = parseTunnelAdaptersJson(
+    '{"Name":"Happ","InterfaceDescription":"Wintun Userspace Tunnel"}'
+  );
+  assert.equal(singleAdapter.length, 1);
+  assert.equal(singleAdapter[0].name, 'Happ');
+
+  const arrayAdapters = parseTunnelAdaptersJson(
+    JSON.stringify([
+      { Name: 'vEthernet (WSL)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter' },
+      { Name: 'AmneziaWG', InterfaceDescription: 'AmneziaWG Tunnel' },
+    ])
+  );
+  assert.equal(arrayAdapters.length, 1);
+  assert.equal(arrayAdapters[0].name, 'AmneziaWG');
+
+  const proxy = parseProxyRegistry(
+    '    ProxyEnable    REG_DWORD    0x1\r\n',
+    '    ProxyServer    REG_SZ    127.0.0.1:10808\r\n'
+  );
+  assert.deepEqual(proxy, { enabled: true, server: '127.0.0.1:10808' });
+
+  const scan = await scanConflicts({
+    platform: 'win32',
+    ownPid: 1234,
+    execFileImpl: (cmd, args, _opts, cb) => {
+      const lower = cmd.toLowerCase();
+      if (lower.endsWith('tasklist.exe')) {
+        cb(null, csv, '');
+      } else if (lower.endsWith('powershell.exe')) {
+        cb(
+          null,
+          JSON.stringify([
+            { Name: 'vEthernet (WSL)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter' },
+            { Name: 'Tun0', InterfaceDescription: 'Wintun Userspace Tunnel' },
+          ]),
+          ''
+        );
+      } else if (lower.endsWith('reg.exe')) {
+        if (args.includes('ProxyEnable')) cb(null, 'ProxyEnable REG_DWORD 0x1', '');
+        else cb(null, 'ProxyServer REG_SZ 127.0.0.1:10808', '');
+      } else if (lower.endsWith('sc.exe')) {
+        cb(null, args[1] === 'GoodbyeDPI' ? 'STATE : 4  RUNNING' : 'STATE : 1  STOPPED', '');
+      } else {
+        cb(null, '', '');
+      }
+    },
+  });
+
+  assert.equal(scan.hasConflicts, true);
+  assert.equal(scan.services.includes('GoodbyeDPI'), true);
+  assert.equal(scan.summary.includes('Happ (happ.exe)'), true);
+  assert.equal(scan.summary.includes('127.0.0.1:10808'), true);
+
+  const hc = await runHealthCheck({
+    platform: 'win32',
+    ownPid: 1234,
+    isElevated: true,
+    execFileImpl: (cmd, args, _opts, cb) => {
+      const lower = cmd.toLowerCase();
+      if (lower.endsWith('tasklist.exe')) cb(null, '"happ.exe","2345","Console","1","42,000 K"', '');
+      else if (lower.endsWith('powershell.exe')) cb(null, '', '');
+      else if (lower.endsWith('reg.exe')) cb(null, 'ProxyEnable REG_DWORD 0x0', '');
+      else if (lower.endsWith('sc.exe')) cb(null, 'STATE : 1 STOPPED', '');
+      else if (lower.endsWith('curl.exe')) cb(null, '200', '');
+      else cb(null, '', '');
+    },
+  });
+  const tunnelItem = hc.items.find((i) => i.id === 'tunnels');
+  assert.ok(tunnelItem);
+  assert.equal(tunnelItem.status, 'warn');
+  assert.equal(tunnelItem.detail.includes('Happ (happ.exe)'), true);
+});
+
+test('isSameLocalFileUrl handles Windows casing, Cyrillic encoding, query/hash, and rejects foreign URLs', () => {
+  const { pathToFileURL } = require('node:url');
+
+  // POSIX identical file URL
+  const posixPath = '/tmp/wakizashi/desktop/installer/installer.html';
+  assert.equal(
+    isSameLocalFileUrl(pathToFileURL(posixPath).href, posixPath, {
+      platform: 'linux',
+      resolveRealpath: false,
+    }),
+    true
+  );
+
+  // Windows lowercase drive letter vs uppercase C:\ and mixed path casing
+  const winExpected = 'C:\\Users\\Temp\\AppData\\Local\\Temp\\ns1234.tmp\\payload\\resources\\app.asar\\desktop\\installer\\installer.html';
+  assert.equal(
+    isSameLocalFileUrl(
+      'file:///c:/users/temp/appdata/local/temp/ns1234.tmp/payload/resources/app.asar/desktop/installer/installer.html',
+      winExpected,
+      { platform: 'win32', resolveRealpath: false }
+    ),
+    true
+  );
+
+  // Windows Cyrillic username percent-encoded in Chromium URL + query/hash stripped
+  const winCyrillicExpected =
+    'C:\\Users\\Пользователь\\AppData\\Local\\Temp\\ns1A2B.tmp\\payload\\resources\\app.asar\\desktop\\installer\\installer.html';
+  const encodedCyrillic =
+    'file:///C:/Users/%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C/AppData/Local/Temp/ns1A2B.tmp/payload/resources/app.asar/desktop/installer/installer.html?v=1#top';
+  assert.equal(
+    isSameLocalFileUrl(encodedCyrillic, winCyrillicExpected, {
+      platform: 'win32',
+      resolveRealpath: false,
+    }),
+    true
+  );
+
+  // Windows 8.3 short-path canonicalization via fsImpl realpathSync.native
+  const fakeFs = {
+    realpathSync: {
+      native: (p) =>
+        p.includes('~1')
+          ? p.replace(/^c:\\users\\admin~1\\/i, 'C:\\Users\\Administrator\\')
+          : p,
+    },
+  };
+  assert.equal(
+    isSameLocalFileUrl(
+      'file:///c:/Users/ADMIN~1/AppData/Local/Temp/ns9.tmp/installer.html',
+      'C:\\Users\\Administrator\\AppData\\Local\\Temp\\ns9.tmp\\installer.html',
+      { platform: 'win32', resolveRealpath: true, fsImpl: fakeFs }
+    ),
+    true
+  );
+
+  // Rejects different local files, non-file URLs, and malformed inputs
+  assert.equal(
+    isSameLocalFileUrl(
+      'file:///C:/Users/Test/desktop/renderer/index.html',
+      winExpected,
+      { platform: 'win32', resolveRealpath: false }
+    ),
+    false
+  );
+  assert.equal(isSameLocalFileUrl('https://example.com/installer.html', winExpected, { platform: 'win32', resolveRealpath: false }), false);
+  assert.equal(isSameLocalFileUrl('javascript:alert(1)', winExpected, { platform: 'win32', resolveRealpath: false }), false);
+  assert.equal(isSameLocalFileUrl('not a url', winExpected, { platform: 'win32', resolveRealpath: false }), false);
+  assert.equal(isSameLocalFileUrl('', winExpected, { platform: 'win32', resolveRealpath: false }), false);
+});
