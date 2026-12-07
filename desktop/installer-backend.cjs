@@ -261,7 +261,7 @@ async function createWindowsShortcuts({
 
 async function registerWindowsUninstall({
   installDir,
-  version = '1.0.3',
+  version = '1.1.0',
   estimatedKb = 245000,
   platform = process.platform,
   env = process.env,
@@ -303,7 +303,7 @@ async function runInstallPipeline({
   createDesktopShortcut = true,
   createStartMenuShortcut = true,
   enableAutostart = false,
-  version = '1.0.3',
+  version = '1.1.0',
   platform = process.platform,
   env = process.env,
   fetchImpl = global.fetch,

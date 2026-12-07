@@ -1,7 +1,7 @@
 {
   "name": "wakizashi",
   "productName": "Wakizashi",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Wakizashi (脇差) — эстетичная десктопная оболочка с кастомным Sakura-установщиком для Flowseal zapret-discord-youtube (winws2 + winws), починкой превью YouTube и защитой от конфликтов VPN/TUN-туннелей.",
   "license": "MIT",
   "homepage": "https://github.com/zondaxxx/Wakizashi",

@@ -41,7 +41,26 @@ const {
   checkFlowsealLatest,
 } = require('./downloader.cjs');
 const { TASK_NAME, getAutostartStatus, setAutostart } = require('./autostart.cjs');
-const { redactPaths, runHealthCheck, formatDiagnosticReport } = require('./diagnostics.cjs');
+const {
+  redactPaths,
+  probeStunUdp,
+  resetWinDivertAndNetwork,
+  runHealthCheck,
+  formatDiagnosticReport,
+} = require('./diagnostics.cjs');
+const {
+  compareSemver,
+  parseChecksumsTxt,
+  isAllowedDownloadUrl,
+  checkAppUpdate,
+  downloadAppUpdate,
+} = require('./app-updater.cjs');
+const {
+  INCLUDE_DOMAIN_PRESETS,
+  EXCLUDE_DOMAIN_PRESETS,
+  isPresetActive,
+  toggleDomainPreset,
+} = require('./domain-presets.cjs');
 const {
   YTIMG_DOMAINS,
   parseManagedHostsStatus,
@@ -676,9 +695,10 @@ test('diagnostics redacts user paths, runs health check, and formats report', as
   );
 
   const health = await runHealthCheck({ platform: 'darwin', folder: '' });
-  assert.equal(health.items.length, 7);
+  assert.equal(health.items.length, 8);
   assert.equal(health.items.some((i) => i.id === 'tunnels'), true);
   assert.equal(health.items.some((i) => i.id === 'endpoints' && i.status === 'info'), true);
+  assert.equal(health.items.some((i) => i.id === 'voice_udp' && i.status === 'info'), true);
 
   const report = formatDiagnosticReport({
     platform: 'win32',
@@ -1725,6 +1745,334 @@ test('store save writes atomically without leaving leftover temp files', () => {
     assert.equal(reloaded.profile, 'video');
     assert.equal(reloaded.manual, 'general (ALT).bat');
     assert.equal(reloaded.accent, 'matcha');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('smart VPN pause releases child and resume restores active strategy', async () => {
+  const bundleDir = createSyntheticBundleDir();
+  try {
+    let flushCalls = 0;
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 0,
+      restartSettleMs: 5,
+      contextFactory: () => {
+        const ctx = baseFactory();
+        ctx.flushDns = async () => {
+          flushCalls += 1;
+        };
+        return ctx;
+      },
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.start({
+      folder: bundleDir,
+      profile: 'all',
+      strategy: 'general.bat',
+      autoRestart: true,
+      netWatchdog: false,
+    });
+    assert.equal(engine.getSnapshot().status, 'active');
+
+    const paused = await engine.pause({ reason: 'Happ' });
+    assert.deepEqual(paused, { ok: true, reason: 'Happ' });
+    assert.equal(engine.getSnapshot().status, 'paused');
+    assert.equal(engine.getSnapshot().pausedReason, 'Happ');
+    assert.equal(events.some((e) => e.type === 'paused' && e.reason === 'Happ'), true);
+
+    const resumed = await engine.resume({ flushDns: true });
+    assert.deepEqual(resumed, { ok: true });
+    assert.equal(engine.getSnapshot().status, 'active');
+    assert.equal(engine.getSnapshot().pausedReason, null);
+    assert.equal(flushCalls >= 1, true);
+
+    await engine.pause({ reason: 'WireGuard' });
+    assert.equal(engine.getSnapshot().status, 'paused');
+    await engine.stop();
+    assert.equal(engine.getSnapshot().status, 'off');
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-fallback switches strategy after 3 watchdog failures', async () => {
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat']);
+  try {
+    let curStrat = 'general.bat';
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 20,
+      watchdogConfirmDelayMs: 5,
+      watchdogCooldownMs: 10,
+      restartSettleMs: 5,
+      contextFactory: () => {
+        const ctx = baseFactory();
+        const origStart = ctx.startProcess.bind(ctx);
+        ctx.startProcess = async (b, setup, strat, sig) => {
+          curStrat = strat;
+          return origStart(b, setup, strat, sig);
+        };
+        ctx.probe = async () => (curStrat === 'general (ALT).bat' ? 28 : null);
+        return ctx;
+      },
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.start({
+      folder: bundleDir,
+      profile: 'all',
+      strategy: 'general.bat',
+      autoRestart: true,
+      netWatchdog: true,
+      autoFallback: true,
+      fallbackStrategies: ['general (ALT).bat'],
+    });
+
+    const deadline = Date.now() + 3000;
+    while (
+      Date.now() < deadline &&
+      engine.getSnapshot().strategy !== 'general (ALT).bat'
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.equal(engine.getSnapshot().strategy, 'general (ALT).bat');
+    assert.equal(events.some((e) => e.type === 'restarting' && e.reason === 'fallback'), true);
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('quickCheck probes live targets and switchStrategy restarts with chosen strategy', async () => {
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat', 'general (ALT2).bat']);
+  try {
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 0,
+      restartSettleMs: 5,
+      contextFactory: baseFactory,
+    });
+
+    await engine.start({
+      folder: bundleDir,
+      profile: 'all',
+      strategy: 'general.bat',
+      netWatchdog: false,
+    });
+
+    const qc = await engine.quickCheck();
+    assert.equal(qc.ok, true);
+    assert.equal(qc.checks.length, 2);
+    assert.equal(qc.checks[0].label, 'YouTube · HTTPS');
+    assert.equal(qc.checks[0].extra.ok, true);
+    assert.equal(engine.getSnapshot().lastQuickCheck.checks.length, 2);
+
+    const sw = await engine.switchStrategy('general (ALT2).bat');
+    assert.deepEqual(sw, { ok: true });
+    assert.equal(engine.getSnapshot().strategy, 'general (ALT2).bat');
+    assert.equal(engine.getSnapshot().status, 'active');
+
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('probeStunUdp and resetWinDivertAndNetwork handle STUN response and System32 cleanup commands', async () => {
+  const fakeDgram = {
+    createSocket() {
+      const sock = new EventEmitter();
+      sock.closed = false;
+      sock.close = () => {
+        sock.closed = true;
+      };
+      sock.send = (packet, _port, _host, cb) => {
+        cb(null);
+        setTimeout(() => {
+          const resp = Buffer.alloc(20);
+          resp.writeUInt16BE(0x0101, 0); // Binding Success Response
+          resp.writeUInt16BE(0x0000, 2);
+          resp.writeUInt32BE(0x2112a442, 4);
+          packet.subarray(8, 20).copy(resp, 8);
+          sock.emit('message', resp);
+        }, 5);
+      };
+      return sock;
+    },
+  };
+
+  const stun = await probeStunUdp({
+    servers: [['stun.cloudflare.com', 3478]],
+    timeoutMs: 300,
+    dgramImpl: fakeDgram,
+  });
+  assert.equal(stun.ok, true);
+  assert.equal(stun.server, 'stun.cloudflare.com:3478');
+  assert.equal(typeof stun.latencyMs, 'number');
+
+  const darwinReset = await resetWinDivertAndNetwork({ platform: 'darwin' });
+  assert.equal(darwinReset.ok, false);
+
+  const ran = [];
+  const winReset = await resetWinDivertAndNetwork({
+    platform: 'win32',
+    execFileImpl: (cmd, args, _opts, cb) => {
+      ran.push({ cmd, args });
+      cb(null, 'OK', '');
+    },
+  });
+  assert.equal(winReset.ok, true);
+  assert.equal(ran.length, 7);
+  assert.equal(ran.some((r) => r.cmd.endsWith('sc.exe') && r.args[0] === 'delete' && r.args[1] === 'WinDivert'), true);
+  assert.equal(ran.some((r) => r.cmd.endsWith('ipconfig.exe') && r.args[0] === '/flushdns'), true);
+});
+
+test('domain presets toggle idempotently while preserving user comments', () => {
+  const openai = INCLUDE_DOMAIN_PRESETS.find((p) => p.id === 'openai');
+  assert.ok(openai);
+  assert.equal(EXCLUDE_DOMAIN_PRESETS.length >= 2, true);
+
+  const initial = '# custom comment\nexample.com\n';
+  assert.equal(isPresetActive(initial, openai.domains), false);
+  const added = toggleDomainPreset(initial, openai.domains);
+  assert.equal(isPresetActive(added, openai.domains), true);
+  assert.equal(added.includes('# custom comment'), true);
+  assert.equal(added.includes('example.com'), true);
+
+  const removed = toggleDomainPreset(added, openai.domains);
+  assert.equal(isPresetActive(removed, openai.domains), false);
+  assert.equal(removed.includes('example.com'), true);
+  assert.equal(removed.includes('# custom comment'), true);
+});
+
+test('app-updater compares semver, checks GitHub latest, and enforces SHA-256 checksums', async () => {
+  assert.equal(compareSemver('1.0.3', '1.1.0'), -1);
+  assert.equal(compareSemver('v1.1.0', '1.1.0'), 0);
+  assert.equal(compareSemver('1.2.0', '1.1.9'), 1);
+
+  assert.equal(isAllowedDownloadUrl('https://github.com/zondaxxx/Wakizashi/releases/download/v1.1.0/Wakizashi-Setup-1.1.0.exe'), true);
+  assert.equal(isAllowedDownloadUrl('https://evil.example.com/Wakizashi-Setup-1.1.0.exe'), false);
+
+  const sampleSums = `${'a'.repeat(64)}  Wakizashi-Setup-1.1.0.exe\n${'b'.repeat(64)}  Wakizashi-win32-x64.zip\n`;
+  assert.equal(parseChecksumsTxt(sampleSums, 'Wakizashi-Setup-1.1.0.exe'), 'a'.repeat(64));
+
+  const check = await checkAppUpdate({
+    currentVersion: '1.0.3',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v1.1.0',
+        html_url: 'https://github.com/zondaxxx/Wakizashi/releases/tag/v1.1.0',
+        published_at: '2026-12-07T00:00:00Z',
+        body: 'Release notes',
+        assets: [
+          {
+            name: 'Wakizashi-Setup-1.1.0.exe',
+            browser_download_url: 'https://github.com/zondaxxx/Wakizashi/releases/download/v1.1.0/Wakizashi-Setup-1.1.0.exe',
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            browser_download_url: 'https://github.com/zondaxxx/Wakizashi/releases/download/v1.1.0/SHA256SUMS.txt',
+          },
+        ],
+      }),
+    }),
+  });
+  assert.equal(check.hasUpdate, true);
+  assert.equal(check.latestVersion, '1.1.0');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-upd-'));
+  try {
+    const payload = Buffer.from('wakizashi-installer-stub-bytes');
+    const actualSha = crypto.createHash('sha256').update(payload).digest('hex');
+    const makeStream = (buf) =>
+      new ReadableStream({
+        start(c) {
+          c.enqueue(buf);
+          c.close();
+        },
+      });
+
+    await assert.rejects(
+      () =>
+        downloadAppUpdate({
+          installerUrl: check.installerUrl,
+          installerName: check.installerName,
+          checksumsUrl: check.checksumsUrl,
+          destDir: tmpDir,
+          fetchImpl: async (url) => {
+            if (url.endsWith('SHA256SUMS.txt')) {
+              return { ok: true, status: 200, text: async () => `${'f'.repeat(64)}  Wakizashi-Setup-1.1.0.exe\n` };
+            }
+            return {
+              ok: true,
+              status: 200,
+              headers: new Map([['content-length', String(payload.length)]]),
+              body: makeStream(payload),
+            };
+          },
+        }),
+      /SHA-256/
+    );
+
+    const okDl = await downloadAppUpdate({
+      installerUrl: check.installerUrl,
+      installerName: check.installerName,
+      checksumsUrl: check.checksumsUrl,
+      destDir: tmpDir,
+      fetchImpl: async (url) => {
+        if (url.endsWith('SHA256SUMS.txt')) {
+          return { ok: true, status: 200, text: async () => `${actualSha}  Wakizashi-Setup-1.1.0.exe\n` };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-length', String(payload.length)]]),
+          body: makeStream(payload),
+        };
+      },
+    });
+    assert.equal(okDl.ok, true);
+    assert.equal(okDl.sha256, actualSha);
+    assert.equal(fs.existsSync(okDl.filePath), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('store sanitizes vpnAutoPause, autoFallback, and fallbackStrategies', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-store-v11-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const s = createStore(cfgPath, {});
+    const loaded = s.load();
+    assert.equal(loaded.vpnAutoPause, true);
+    assert.equal(loaded.autoFallback, true);
+    assert.deepEqual(loaded.fallbackStrategies, []);
+
+    s.save({
+      vpnAutoPause: false,
+      autoFallback: true,
+      fallbackStrategies: ['general (ALT).bat', '../bad.bat', 'general (ALT).bat', 'general (ALT2).bat'],
+    });
+    const reloaded = createStore(cfgPath, {}).load();
+    assert.equal(reloaded.vpnAutoPause, false);
+    assert.equal(reloaded.autoFallback, true);
+    assert.deepEqual(reloaded.fallbackStrategies, ['general (ALT).bat', 'general (ALT2).bat']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

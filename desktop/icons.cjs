@@ -219,6 +219,7 @@ function renderAppIconPng(size = 256, petalRgb = [249, 180, 203]) {
 function renderTrayIconPng(status = 'off', size = 32) {
   let color = [156, 146, 165]; // off: muted plum-silver
   if (status === 'active') color = [249, 180, 203]; // sakura pink
+  else if (status === 'paused') color = [152, 168, 245]; // indigo pause accent
   else if (status === 'testing' || status === 'starting' || status === 'restarting') {
     color = [247, 201, 110]; // kintsugi gold
   }

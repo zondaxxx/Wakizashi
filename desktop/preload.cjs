@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('zapretApi', {
   start: (opts) => ipcRenderer.invoke('zapret:start', opts),
   autotest: (opts) => ipcRenderer.invoke('zapret:autotest', opts),
   restart: () => ipcRenderer.invoke('zapret:restart'),
+  pause: (reason) => ipcRenderer.invoke('zapret:pause', reason),
+  resume: () => ipcRenderer.invoke('zapret:resume'),
+  switchStrategy: (strategy) => ipcRenderer.invoke('zapret:switchStrategy', strategy),
+  quickCheck: (opts) => ipcRenderer.invoke('zapret:quickCheck', opts),
+  resetNetwork: () => ipcRenderer.invoke('zapret:resetNetwork'),
+  checkAppUpdate: () => ipcRenderer.invoke('zapret:checkAppUpdate'),
+  installAppUpdate: (payload) => ipcRenderer.invoke('zapret:installAppUpdate', payload),
   stop: () => ipcRenderer.invoke('zapret:stop'),
   windowAction: (action) => ipcRenderer.invoke('zapret:window', action),
   onEvent: (callback) => {

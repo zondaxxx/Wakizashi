@@ -38,7 +38,12 @@ const {
   listInstalledReleases,
 } = require('./downloader.cjs');
 const { getAutostartStatus, setAutostart } = require('./autostart.cjs');
-const { runHealthCheck, formatDiagnosticReport } = require('./diagnostics.cjs');
+const {
+  runHealthCheck,
+  formatDiagnosticReport,
+  probeStunUdp,
+  resetWinDivertAndNetwork,
+} = require('./diagnostics.cjs');
 const { scanConflicts } = require('./conflicts.cjs');
 const {
   probeYtimgIps,
@@ -49,6 +54,8 @@ const {
 const { getDefaultInstallDir, runInstallPipeline } = require('./installer-backend.cjs');
 const { isSameLocalFileUrl } = require('./url-guard.cjs');
 const { createNetworkWatcher } = require('./net-watch.cjs');
+const { checkAppUpdate, downloadAppUpdate } = require('./app-updater.cjs');
+const { INCLUDE_DOMAIN_PRESETS, EXCLUDE_DOMAIN_PRESETS } = require('./domain-presets.cjs');
 
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
 const INSTALLER_INDEX = path.join(__dirname, 'installer', 'installer.html');
@@ -125,6 +132,7 @@ let hotkeyRegistered = false;
 let forceQuit = false;
 let isQuitting = false;
 let downloadAbort = null;
+let appUpdateAbort = null;
 let boundsTimer = null;
 let resumeTimer = null;
 let lastResumeRestartTs = 0;
@@ -191,6 +199,7 @@ function isWindowFocused() {
 
 function getTrayStatusLabel(status) {
   if (status === 'active') return 'Активен';
+  if (status === 'paused') return 'На паузе (VPN)';
   if (status === 'testing') return 'Автоподбор…';
   if (status === 'starting') return 'Запуск…';
   if (status === 'restarting') return 'Перезапуск…';
@@ -231,6 +240,8 @@ async function toggleEngineFromShortcut() {
       youtubeWsMode: cfg.youtubeWsMode,
       autoRestart: cfg.autoRestart,
       netWatchdog: cfg.netWatchdog,
+      autoFallback: cfg.autoFallback,
+      fallbackStrategies: cfg.fallbackStrategies,
     });
     notify('Wakizashi', `Активна стратегия ${strat}`);
   } catch (err) {
@@ -262,6 +273,30 @@ function syncGlobalShortcut() {
   return { ok: hotkeyRegistered, registered: hotkeyRegistered };
 }
 
+function formatTrayTooltipSuffix(snap) {
+  if (snap.status === 'paused' && snap.pausedReason) {
+    return ` · ${snap.pausedReason}`;
+  }
+  const qc = snap.lastQuickCheck;
+  if (!qc || !Array.isArray(qc.checks) || qc.checks.length === 0) return '';
+  const parts = [];
+  const yt = qc.checks.find((c) => c.label === 'YouTube · HTTPS');
+  if (yt && yt.passes === 2 && yt.latencyMs !== null) parts.push(`YT ${yt.latencyMs} мс`);
+  const dc = qc.checks.find((c) => c.label === 'Discord · HTTPS');
+  if (dc && dc.passes === 2 && dc.latencyMs !== null) parts.push(`DC ${dc.latencyMs} мс`);
+  return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
+}
+
+function getBundleStrategiesForTray(cfg) {
+  if (cfg && cfg.folder) {
+    const fv = validateFolderPath(cfg.folder);
+    if (fv && fv.ok && Array.isArray(fv.strategies) && fv.strategies.length > 0) {
+      return fv.strategies.slice(0, 15);
+    }
+  }
+  return STRATEGIES;
+}
+
 function updateTray() {
   if (!tray) return;
   const snap = engine.getSnapshot();
@@ -274,7 +309,7 @@ function updateTray() {
     // Ignore transient icon update errors
   }
 
-  tray.setToolTip(`Wakizashi · ${getTrayStatusLabel(snap.status)}`);
+  tray.setToolTip(`Wakizashi · ${getTrayStatusLabel(snap.status)}${formatTrayTooltipSuffix(snap)}`);
   const busy = snap.status !== 'off';
 
   const profileMenu = PROFILES.map((p) => ({
@@ -290,12 +325,37 @@ function updateTray() {
     },
   }));
 
+  const stratPool = getBundleStrategiesForTray(cfg);
+  const currentStrategy = snap.strategy || cfg.manual || STRATEGIES[0];
+  const strategyMenu = stratPool.map((stratName) => ({
+    label: stratName,
+    type: 'radio',
+    checked: currentStrategy === stratName,
+    enabled: snap.status !== 'testing' && snap.status !== 'starting' && snap.status !== 'stopping',
+    click: async () => {
+      if (store) {
+        const updated = store.save({ manual: stratName });
+        sendToRenderer({ type: 'config', config: updated });
+      }
+      if (snap.status === 'active' || snap.status === 'paused') {
+        try {
+          await engine.switchStrategy(stratName);
+        } catch (err) {
+          sendToRenderer({ type: 'error', message: err ? err.message : String(err) });
+        }
+      } else {
+        updateTray();
+      }
+    },
+  }));
+
   const contextMenu = Menu.buildFromTemplate([
     { label: `Wakizashi · ${getTrayStatusLabel(snap.status)}`, enabled: false },
     { type: 'separator' },
     busy
       ? {
-          label: snap.status === 'active' ? 'Остановить' : 'Отменить',
+          label:
+            snap.status === 'active' || snap.status === 'paused' ? 'Остановить' : 'Отменить',
           enabled: snap.status !== 'stopping',
           click: () => {
             void engine.stop();
@@ -313,6 +373,8 @@ function updateTray() {
                 youtubeWsMode: cfg.youtubeWsMode,
                 autoRestart: cfg.autoRestart,
                 netWatchdog: cfg.netWatchdog,
+                autoFallback: cfg.autoFallback,
+                fallbackStrategies: cfg.fallbackStrategies,
               });
             } catch (err) {
               showMainWindow();
@@ -320,6 +382,16 @@ function updateTray() {
             }
           },
         },
+    ...(snap.status === 'paused'
+      ? [
+          {
+            label: 'Возобновить обход',
+            click: () => {
+              void engine.resume({ flushDns: true }).catch(() => {});
+            },
+          },
+        ]
+      : []),
     ...(snap.status === 'active'
       ? [
           {
@@ -330,6 +402,10 @@ function updateTray() {
           },
         ]
       : []),
+    {
+      label: 'Стратегия',
+      submenu: strategyMenu,
+    },
     {
       label: 'Профиль',
       submenu: profileMenu,
@@ -376,6 +452,8 @@ engine.on('event', (ev) => {
   if (
     ev &&
     (ev.type === 'active' ||
+      ev.type === 'paused' ||
+      ev.type === 'quickCheck' ||
       ev.type === 'stopped' ||
       ev.type === 'error' ||
       ev.type === 'done' ||
@@ -384,19 +462,39 @@ engine.on('event', (ev) => {
   ) {
     updateTray();
   }
-  if (ev && ev.type === 'done' && !isWindowFocused()) {
-    notify(
-      'Wakizashi · Автоподбор завершён',
-      ev.recommended
-        ? `Рекомендована стратегия: ${ev.recommended}`
-        : 'Подходящая рекомендация не найдена'
-    );
+  if (ev && ev.type === 'done') {
+    if (store && Array.isArray(ev.passingStrategies) && ev.passingStrategies.length > 0) {
+      const updated = store.save({ fallbackStrategies: ev.passingStrategies });
+      sendToRenderer({ type: 'config', config: updated });
+    }
+    if (!isWindowFocused()) {
+      notify(
+        'Wakizashi · Автоподбор завершён',
+        ev.recommended
+          ? `Рекомендована стратегия: ${ev.recommended}`
+          : 'Подходящая рекомендация не найдена'
+      );
+    }
+  } else if (ev && ev.type === 'active' && ev.reason === 'fallback' && ev.strategy) {
+    if (store) {
+      const updated = store.save({ manual: ev.strategy });
+      sendToRenderer({ type: 'config', config: updated });
+    }
+    notify('Wakizashi · Резервная стратегия', `Переключено на ${ev.strategy}`);
+  } else if (ev && ev.type === 'paused') {
+    notify('Wakizashi · Пауза', `Активен VPN (${ev.reason || 'туннель'})`);
   } else if (ev && ev.type === 'restarting') {
     const reasonText =
       ev.reason === 'network-change'
         ? 'Смена сети / VPN — переподключение обхода'
         : ev.reason === 'watchdog'
         ? 'Обход перестал отвечать — переподключение'
+        : ev.reason === 'fallback'
+        ? 'Автопереключение на резервную стратегию'
+        : ev.reason === 'switch'
+        ? 'Смена стратегии'
+        : ev.reason === 'resume-vpn'
+        ? 'VPN отключён — возобновление обхода'
         : ev.reason === 'resume'
         ? 'Выход из сна — переподключение обхода'
         : ev.reason === 'manual'
@@ -623,10 +721,15 @@ function registerIpc() {
 
     return {
       platform: process.platform,
+      appVersion: app.getVersion(),
       version: folderValidation?.version || VERSION,
       strategies,
       defaultStrategies: STRATEGIES,
       profiles: PROFILES,
+      domainPresets: {
+        include: INCLUDE_DOMAIN_PRESETS,
+        exclude: EXCLUDE_DOMAIN_PRESETS,
+      },
       releases: listInstalledReleases(app.getPath('userData')),
       ytimgHostsStatus: getYtimgHostsStatus(),
       config,
@@ -653,6 +756,8 @@ function registerIpc() {
     engine.setRuntimeOptions({
       autoRestart: next.autoRestart,
       netWatchdog: next.netWatchdog,
+      autoFallback: next.autoFallback,
+      fallbackStrategies: next.fallbackStrategies,
     });
     updateTray();
     return { ...next, hotkeyRegistered };
@@ -951,6 +1056,10 @@ function registerIpc() {
       ...(opts || {}),
       autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : cfg.autoRestart,
       netWatchdog: typeof opts?.netWatchdog === 'boolean' ? opts.netWatchdog : cfg.netWatchdog,
+      autoFallback: typeof opts?.autoFallback === 'boolean' ? opts.autoFallback : cfg.autoFallback,
+      fallbackStrategies: Array.isArray(opts?.fallbackStrategies)
+        ? opts.fallbackStrategies
+        : cfg.fallbackStrategies,
     });
     return Promise.race([
       task.then(
@@ -963,6 +1072,106 @@ function registerIpc() {
 
   handleSecure('zapret:restart', async () => {
     return engine.restartActive({ reason: 'manual', flushDns: true });
+  });
+
+  handleSecure('zapret:pause', async (_event, reason) => {
+    return engine.pause({ reason: typeof reason === 'string' && reason ? reason : 'Вручную' });
+  });
+
+  handleSecure('zapret:resume', async () => {
+    return engine.resume({ flushDns: true });
+  });
+
+  handleSecure('zapret:switchStrategy', async (_event, strategy) => {
+    const res = await engine.switchStrategy(strategy);
+    if (res && res.ok && store) {
+      const updated = store.save({ manual: strategy });
+      sendToRenderer({ type: 'config', config: updated });
+      updateTray();
+    }
+    return res;
+  });
+
+  handleSecure('zapret:quickCheck', async (_event, opts) => {
+    const cfg = store ? store.get() : {};
+    try {
+      const [qc, stun] = await Promise.all([
+        engine.quickCheck({
+          profile: opts?.profile || cfg.profile,
+          game: typeof opts?.game === 'string' ? opts.game : cfg.game,
+          strategy: opts?.strategy || cfg.manual,
+        }),
+        process.platform === 'win32'
+          ? probeStunUdp()
+          : Promise.resolve({ ok: false, server: 'stun.cloudflare.com:3478', latencyMs: null, error: 'Windows only' }),
+      ]);
+      return { ...qc, stun };
+    } catch (err) {
+      return { ok: false, error: err ? err.message : String(err) };
+    }
+  });
+
+  handleSecure('zapret:resetNetwork', async () => {
+    await engine.stop().catch(() => {});
+    const res = await resetWinDivertAndNetwork({ platform: process.platform });
+    sendToRenderer({
+      type: 'log',
+      message: res.ok ? res.summary : res.error || 'Сброс WinDivert не выполнен',
+      time: new Date().toISOString(),
+    });
+    updateTray();
+    return res;
+  });
+
+  handleSecure('zapret:checkAppUpdate', async () => {
+    try {
+      return await checkAppUpdate({ currentVersion: app.getVersion() });
+    } catch (err) {
+      return { ok: false, error: err ? err.message : String(err) };
+    }
+  });
+
+  handleSecure('zapret:installAppUpdate', async (_event, payload) => {
+    if (appUpdateAbort) {
+      return { ok: false, error: 'Обновление Wakizashi уже скачивается.' };
+    }
+    const controller = new AbortController();
+    appUpdateAbort = controller;
+    try {
+      const dl = await downloadAppUpdate({
+        installerUrl: payload?.installerUrl,
+        installerName: payload?.installerName,
+        checksumsUrl: payload?.checksumsUrl,
+        expectedSha256: payload?.expectedSha256,
+        destDir: path.join(os.tmpdir(), 'wakizashi-updates'),
+        signal: controller.signal,
+        onProgress: (progress) => {
+          sendToRenderer({ type: 'appUpdate', ...progress });
+        },
+      });
+      if (process.platform === 'win32' && dl.filePath && fs.existsSync(dl.filePath)) {
+        await engine.stop().catch(() => {});
+        const child = spawn(dl.filePath, [], {
+          cwd: path.dirname(dl.filePath),
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+        forceQuit = true;
+        setTimeout(() => app.quit(), 250);
+      }
+      return dl;
+    } catch (err) {
+      const msg = controller.signal.aborted
+        ? 'Загрузка обновления отменена.'
+        : err
+        ? err.message
+        : String(err);
+      sendToRenderer({ type: 'appUpdate', stage: 'error', error: msg });
+      return { ok: false, error: msg };
+    } finally {
+      appUpdateAbort = null;
+    }
   });
 
   handleSecure('zapret:autotest', async (_event, opts) => {
@@ -1338,17 +1547,30 @@ app.whenReady().then(async () => {
           message: 'Обнаружено изменение сетевых интерфейсов / VPN',
           time: new Date().toISOString(),
         });
+        let conflicts = null;
         try {
-          const conflicts = await scanConflicts({ ownPid: engine.getSnapshot().pid });
+          conflicts = await scanConflicts({ ownPid: engine.getSnapshot().pid });
           sendToRenderer({ type: 'conflicts', conflicts });
         } catch {
           // ignore conflict refresh failures
         }
+        const snap = engine.getSnapshot();
+        const cur = store ? store.get() : null;
+        if (!cur || cur.vpnAutoPause !== false) {
+          const activeTunnels = conflicts && Array.isArray(conflicts.adapters) ? conflicts.adapters : [];
+          if (snap.status === 'active' && activeTunnels.length > 0) {
+            const reason = activeTunnels.map((a) => a.name).join(', ');
+            void engine.pause({ reason }).catch(() => {});
+            return;
+          }
+          if (snap.status === 'paused' && activeTunnels.length === 0) {
+            void engine.resume({ flushDns: true }).catch(() => {});
+            return;
+          }
+        }
         if (Date.now() - lastResumeRestartTs < 10_000) {
           return;
         }
-        const snap = engine.getSnapshot();
-        const cur = store ? store.get() : null;
         if (snap.status === 'active' && (!cur || cur.netWatchdog !== false)) {
           void engine.restartActive({ reason: 'network-change', flushDns: true }).catch(() => {});
         }
@@ -1369,6 +1591,8 @@ app.whenReady().then(async () => {
           youtubeWsMode: cfg.youtubeWsMode,
           autoRestart: cfg.autoRestart,
           netWatchdog: cfg.netWatchdog,
+          autoFallback: cfg.autoFallback,
+          fallbackStrategies: cfg.fallbackStrategies,
         })
         .catch(() => {});
     }
@@ -1406,6 +1630,9 @@ app.on('before-quit', (event) => {
   }
   if (downloadAbort) {
     downloadAbort.abort();
+  }
+  if (appUpdateAbort) {
+    appUpdateAbort.abort();
   }
   if (netWatcher) {
     netWatcher.stop();

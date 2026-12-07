@@ -427,6 +427,7 @@ body[data-status='active'] .glow-mint {
 }
 
 body[data-status='testing'] .glow-mint,
+body[data-status='paused'] .glow-mint,
 body[data-status='restarting'] .glow-mint {
   opacity: 0.65;
   background: radial-gradient(circle, rgba(244, 200, 114, 0.24) 0%, transparent 72%);
@@ -2401,4 +2402,45 @@ body.reduced-motion *::after {
 
 body.reduced-motion .sakura-canvas {
   display: none;
+}
+
+.panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.domain-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.domain-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.domain-chip:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent-border);
+}
+
+.domain-chip.active {
+  color: var(--text);
+  border-color: var(--accent-border);
+  background: var(--accent-selected);
+}
+
+.domain-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

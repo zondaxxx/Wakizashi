@@ -27,7 +27,9 @@
 
   const state = {
     platform: 'win32',
+    appVersion: '1.1.0',
     version: '2.0.0',
+    domainPresets: { include: [], exclude: [] },
     defaultStrategies: [
       'general.bat',
       'general (ALT).bat',
@@ -51,12 +53,16 @@
     status: 'off',
     pid: 0,
     startedAt: null,
+    pausedReason: null,
     activeStrategy: null,
     profile: 'all',
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     minimizeToTray: true,
     autoRestart: true,
     netWatchdog: true,
+    vpnAutoPause: true,
+    autoFallback: true,
+    fallbackStrategies: [],
     autoStart: false,
     autostartSupported: false,
     startMinimized: false,
@@ -92,6 +98,13 @@
     restarts: 0,
     downloadState: null,
     updateCheck: null,
+    appUpdateCheck: null,
+    appUpdateBusy: false,
+    appUpdateProgress: null,
+    quickCheck: null,
+    quickBusy: false,
+    resetBusy: false,
+    resetNotice: null,
     healthCheck: null,
     healthBusy: false,
     conflicts: null,
@@ -1027,11 +1040,13 @@
 
   function buildCompactWidget() {
     const running = state.status === 'active';
+    const paused = state.status === 'paused';
     const statusTextMap = {
       off: 'Остановлен',
       starting: 'Подготовка…',
       testing: 'Подбор…',
       active: 'Активен',
+      paused: 'На паузе',
       restarting: 'Перезапуск…',
       stopping: 'Остановка…',
     };
@@ -1039,6 +1054,8 @@
     const targetStrategy = state.suggested || state.manual;
     const subText = running
       ? `${state.activeStrategy || '—'} · ${formatDuration(state.startedAt)}`
+      : paused
+      ? `Пауза · ${state.pausedReason || 'VPN'}`
       : `${getProfileTitle(state.profile)} · ${targetStrategy}`;
 
     return el(
@@ -1102,6 +1119,28 @@
                   'Подбор'
                 ),
               ]
+            : paused
+            ? [
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-primary tactile',
+                    style: { flex: '1' },
+                    onClick: () => void api.resume(),
+                  },
+                  'Возобновить'
+                ),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-secondary tactile',
+                    onClick: stopAction,
+                  },
+                  'Остановить'
+                ),
+              ]
             : el(
                 'button',
                 {
@@ -1132,13 +1171,37 @@
     );
   }
 
+  async function runQuickCheck() {
+    if (state.quickBusy || state.status === 'testing') return;
+    state.quickBusy = true;
+    render();
+    try {
+      const res = await api.quickCheck({
+        profile: state.profile,
+        game: state.game,
+        strategy: state.activeStrategy || state.manual,
+      });
+      if (res && res.ok) {
+        state.quickCheck = res;
+        showToast('Быстрая проверка обхода завершена');
+      } else if (res && res.error) {
+        showToast(res.error, 'warn');
+      }
+    } finally {
+      state.quickBusy = false;
+      render();
+    }
+  }
+
   function buildHome() {
     const running = state.status === 'active';
+    const paused = state.status === 'paused';
     const statusTextMap = {
       off: 'Остановлен',
       starting: 'Подготовка…',
       testing: 'Идёт проверка',
       active: 'Активен',
+      paused: 'На паузе',
       restarting: 'Перезапуск…',
       stopping: 'Остановка…',
     };
@@ -1154,6 +1217,10 @@
       subtitleText = `${getProfileTitle(state.profile)} · ${
         state.activeStrategy || '—'
       } · ${formatDuration(state.startedAt)}${pidPart}`;
+    } else if (paused) {
+      subtitleText = `Пауза (активен VPN: ${state.pausedReason || 'туннель'}) · ${
+        state.activeStrategy || state.manual
+      }`;
     } else if (state.status === 'testing' && state.progress) {
       subtitleText = `Проверка: ${state.progress.strategy} (${state.progress.index + 1} из ${
         state.progress.total
@@ -1209,6 +1276,27 @@
             },
             `Полный (${getFullModeCount()})`
           )
+        )
+      );
+    } else if (paused) {
+      actions.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary tactile',
+            onClick: () => void api.resume(),
+          },
+          'Возобновить'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary tactile',
+            onClick: stopAction,
+          },
+          'Остановить'
         )
       );
     } else {
@@ -1365,9 +1453,11 @@
 
     const labels = expectedLabels();
     const referenceTrial =
-      (state.suggested && state.trials.find((t) => t.strategy === state.suggested)) ||
-      state.trials[state.trials.length - 1] ||
-      null;
+      state.quickCheck && Array.isArray(state.quickCheck.checks)
+        ? state.quickCheck
+        : (state.suggested && state.trials.find((t) => t.strategy === state.suggested)) ||
+          state.trials[state.trials.length - 1] ||
+          null;
 
     const targetRows = labels.map((label) => {
       const check = referenceTrial ? referenceTrial.checks.find((c) => c.label === label) : null;
@@ -1457,9 +1547,35 @@
         'div',
         { className: 'panel-header' },
         el('h3', { className: 'section-heading' }, 'Последняя проверка'),
-        el('span', { className: 'eyebrow' }, 'СЕТЬ')
+        el(
+          'div',
+          { className: 'panel-header-actions' },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-link',
+              disabled: state.quickBusy || state.status === 'testing',
+              onClick: () => void runQuickCheck(),
+            },
+            state.quickBusy ? 'Проверка…' : 'Проверить'
+          ),
+          el('span', { className: 'eyebrow' }, 'СЕТЬ')
+        )
       ),
       el('div', { className: 'target-list' }, targetRows),
+      state.quickCheck &&
+        state.quickCheck.stun &&
+        state.platform === 'win32' &&
+        el(
+          'div',
+          { className: `diag-subcheck ${state.quickCheck.stun.ok ? 'ok' : 'warn'}` },
+          `Голос Discord (UDP/STUN): ${
+            state.quickCheck.stun.ok
+              ? `OK · ${state.quickCheck.stun.latencyMs} мс`
+              : state.quickCheck.stun.error || 'недоступен'
+          }`
+        ),
       el('div', { className: 'panel-divider' }),
       summaryExtras,
       el(
@@ -1729,6 +1845,48 @@
       )
     );
 
+    const isDomainPresetActive = (listText, domains) => {
+      if (!Array.isArray(domains) || domains.length === 0) return false;
+      const set = new Set();
+      for (const rawLine of String(listText || '').split(/\r?\n/)) {
+        const clean = rawLine.trim().toLowerCase();
+        if (clean && !clean.startsWith('#')) set.add(clean);
+      }
+      return domains.every((d) => set.has(String(d).trim().toLowerCase()));
+    };
+
+    const toggleDomainPresetText = (listText, domains) => {
+      const targets = (domains || []).map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+      const targetSet = new Set(targets);
+      const rawLines = String(listText || '').split(/\r?\n/);
+      if (isDomainPresetActive(listText, targets)) {
+        const kept = rawLines.filter((line) => {
+          const clean = line.trim().toLowerCase();
+          return !clean || clean.startsWith('#') || !targetSet.has(clean);
+        });
+        return kept.some((l) => l.trim().length > 0) ? `${kept.join('\n').replace(/^\n+|\n+$/g, '')}\n` : '';
+      }
+      const existing = new Set();
+      const kept = [];
+      for (const line of rawLines) {
+        const clean = line.trim().toLowerCase();
+        if (clean && !clean.startsWith('#')) existing.add(clean);
+        if (line.trim() !== '' || kept.length > 0) kept.push(line.replace(/\r$/, ''));
+      }
+      while (kept.length > 0 && kept[kept.length - 1].trim() === '') kept.pop();
+      for (const d of targets) {
+        if (!existing.has(d)) kept.push(d);
+      }
+      return kept.length > 0 ? `${kept.join('\n')}\n` : '';
+    };
+
+    const includePresets = Array.isArray(state.domainPresets?.include)
+      ? state.domainPresets.include
+      : [];
+    const excludePresets = Array.isArray(state.domainPresets?.exclude)
+      ? state.domainPresets.exclude
+      : [];
+
     const hasFolder = Boolean(state.folderStatus && state.folderStatus.ok);
     const listsCard = el(
       'section',
@@ -1737,7 +1895,7 @@
       el(
         'p',
         { className: 'section-desc' },
-        'Редактирование lists/list-general-user.txt и lists/list-exclude-user.txt (по одному домену на строку)'
+        'Пресеты в один клик и ручное редактирование lists/list-general-user.txt и lists/list-exclude-user.txt'
       ),
       el(
         'div',
@@ -1746,6 +1904,28 @@
           'div',
           null,
           el('label', { className: 'field-label' }, 'Добавить в обход (list-general-user.txt)'),
+          includePresets.length > 0 &&
+            el(
+              'div',
+              { className: 'domain-preset-bar' },
+              includePresets.map((preset) => {
+                const active = isDomainPresetActive(state.listsInclude, preset.domains);
+                return el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `domain-chip tactile${active ? ' active' : ''}`,
+                    disabled: !hasFolder || isBusy(),
+                    onClick: () => {
+                      state.listsInclude = toggleDomainPresetText(state.listsInclude, preset.domains);
+                      state.listsStatus = null;
+                      render();
+                    },
+                  },
+                  `${active ? '✓ ' : '+ '}${preset.label}`
+                );
+              })
+            ),
           el('textarea', {
             className: 'textarea',
             value: state.listsInclude,
@@ -1761,6 +1941,28 @@
           'div',
           null,
           el('label', { className: 'field-label' }, 'Исключения (list-exclude-user.txt)'),
+          excludePresets.length > 0 &&
+            el(
+              'div',
+              { className: 'domain-preset-bar' },
+              excludePresets.map((preset) => {
+                const active = isDomainPresetActive(state.listsExclude, preset.domains);
+                return el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `domain-chip tactile${active ? ' active' : ''}`,
+                    disabled: !hasFolder || isBusy(),
+                    onClick: () => {
+                      state.listsExclude = toggleDomainPresetText(state.listsExclude, preset.domains);
+                      state.listsStatus = null;
+                      render();
+                    },
+                  },
+                  `${active ? '✓ ' : '+ '}${preset.label}`
+                );
+              })
+            ),
           el('textarea', {
             className: 'textarea',
             value: state.listsExclude,
@@ -2017,8 +2219,40 @@
             },
           },
           state.conflictBusy ? 'Сканирование…' : 'Проверить туннели и конфликты'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
+            disabled: state.resetBusy,
+            onClick: async () => {
+              state.resetBusy = true;
+              state.resetNotice = null;
+              render();
+              try {
+                const res = await api.resetNetwork();
+                if (res && res.ok) {
+                  state.resetNotice = { ok: true, text: res.summary };
+                  showToast('WinDivert и DNS сброшены');
+                } else {
+                  state.resetNotice = { ok: false, text: res?.error || 'Не удалось сбросить WinDivert.' };
+                }
+              } finally {
+                state.resetBusy = false;
+                render();
+              }
+            },
+          },
+          state.resetBusy ? 'Сброс…' : 'Сброс WinDivert и DNS'
         )
       ),
+      state.resetNotice &&
+        el(
+          'div',
+          { className: `status-pill ${state.resetNotice.ok ? 'ok' : 'warn'}` },
+          state.resetNotice.text
+        ),
       state.conflicts &&
         state.conflicts.supported &&
         el(
@@ -2533,6 +2767,44 @@
           render();
         })
       ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'toggle-title' }, 'Автопауза при включении VPN (Smart VPN Pause)'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            'Освобождает WinDivert при запуске Happ / WireGuard / VPN и автоматически возобновляет обход после отключения'
+          )
+        ),
+        makeSwitch(state.vpnAutoPause, false, () => {
+          void persistConfig({ vpnAutoPause: !state.vpnAutoPause });
+          render();
+        })
+      ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'toggle-title' }, 'Автопереключение на резервную стратегию'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            Array.isArray(state.fallbackStrategies) && state.fallbackStrategies.length > 0
+              ? `Если текущая стратегия перестаёт работать, переключится на резерв (сохранено: ${state.fallbackStrategies.length})`
+              : 'Если 3 восстановления подряд не помогли, пробует другую рабочую стратегию из пакета'
+          )
+        ),
+        makeSwitch(state.autoFallback, false, () => {
+          void persistConfig({ autoFallback: !state.autoFallback });
+          render();
+        })
+      ),
       el('div', { className: 'status-divider' }),
       el(
         'p',
@@ -2974,6 +3246,113 @@
       )
     );
 
+    const upd = state.appUpdateCheck;
+    const updProg = state.appUpdateProgress;
+    const isUpdDownloading = updProg && updProg.stage === 'downloading';
+
+    const appUpdateCard = el(
+      'section',
+      { className: 'card' },
+      el(
+        'div',
+        { className: 'panel-header' },
+        el('h3', { className: 'section-heading' }, 'Обновление Wakizashi'),
+        el('span', { className: 'badge badge-info' }, `v${state.appVersion}`)
+      ),
+      el(
+        'p',
+        { className: 'section-desc' },
+        'Проверка новых релизов на GitHub с обязательной сверкой SHA256SUMS.txt перед установкой'
+      ),
+      el(
+        'div',
+        { className: 'field-row' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary tactile',
+            disabled: state.appUpdateBusy || isUpdDownloading,
+            onClick: async () => {
+              state.appUpdateBusy = true;
+              render();
+              try {
+                state.appUpdateCheck = await api.checkAppUpdate();
+              } finally {
+                state.appUpdateBusy = false;
+                render();
+              }
+            },
+          },
+          state.appUpdateBusy ? 'Проверка…' : 'Проверить обновления приложения'
+        ),
+        upd &&
+          upd.ok &&
+          upd.hasUpdate &&
+          upd.installerUrl &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary tactile',
+              disabled: isUpdDownloading,
+              onClick: async () => {
+                state.appUpdateProgress = { stage: 'downloading', percent: 0, received: 0 };
+                render();
+                const res = await api.installAppUpdate({
+                  installerUrl: upd.installerUrl,
+                  installerName: upd.installerName,
+                  checksumsUrl: upd.checksumsUrl,
+                });
+                if (!res || !res.ok) {
+                  state.appUpdateProgress = {
+                    stage: 'error',
+                    error: res?.error || 'Ошибка загрузки обновления',
+                  };
+                  render();
+                }
+              },
+            },
+            `Установить v${upd.latestVersion}`
+          )
+      ),
+      upd &&
+        el(
+          'div',
+          {
+            className: `status-pill ${!upd.ok ? 'warn' : upd.hasUpdate ? 'warn' : 'ok'}`,
+          },
+          !upd.ok
+            ? upd.error || 'Не удалось проверить обновления Wakizashi'
+            : upd.hasUpdate
+            ? `Доступна новая версия Wakizashi v${upd.latestVersion}`
+            : `Установлена актуальная версия Wakizashi v${upd.currentVersion}`
+        ),
+      isUpdDownloading &&
+        el(
+          'div',
+          { className: 'download-box' },
+          el(
+            'div',
+            { className: 'progress-track' },
+            el('div', {
+              className: 'progress-fill',
+              style: { width: `${updProg.percent ?? 100}%` },
+            })
+          ),
+          el(
+            'div',
+            { className: 'progress-caption' },
+            `Загрузка установщика Wakizashi… ${
+              updProg.percent !== null ? `${updProg.percent}%` : ''
+            }`
+          )
+        ),
+      updProg &&
+        updProg.stage === 'error' &&
+        el('div', { className: 'status-pill warn' }, updProg.error || 'Ошибка обновления')
+    );
+
     return el(
       'div',
       { className: 'stack' },
@@ -2985,7 +3364,8 @@
       ),
       engineCard,
       automationCard,
-      uiCard
+      uiCard,
+      appUpdateCard
     );
   }
 
@@ -3208,6 +3588,19 @@
           requestAction({ type: 'test' });
         },
       });
+    } else if (state.status === 'paused') {
+      cmds.push({
+        id: 'resume',
+        title: 'Возобновить обход',
+        sub: state.pausedReason || 'Пауза (VPN)',
+        run: () => void api.resume(),
+      });
+      cmds.push({
+        id: 'stop',
+        title: 'Остановить Zapret',
+        sub: state.activeStrategy || '',
+        run: () => void stopAction(),
+      });
     } else {
       if (state.status === 'active') {
         cmds.push({
@@ -3224,6 +3617,13 @@
         run: () => void stopAction(),
       });
     }
+
+    cmds.push({
+      id: 'quick-check',
+      title: 'Проверить обход сейчас (YouTube, Discord, голос UDP)',
+      sub: 'Быстрая проверка',
+      run: () => void runQuickCheck(),
+    });
 
     if (!isBusy()) {
       for (const p of state.profiles) {
@@ -3281,6 +3681,34 @@
         if (state.compactMode) await toggleCompactMode(false);
         setPage('diagnostics');
         await runYtimgScan();
+      },
+    });
+
+    cmds.push({
+      id: 'reset-windivert',
+      title: 'Аварийный сброс WinDivert и кэша DNS',
+      sub: 'Диагностика',
+      run: async () => {
+        const res = await api.resetNetwork();
+        showToast(res && res.ok ? 'WinDivert и DNS сброшены' : res?.error || 'Не выполнено', res?.ok ? 'ok' : 'warn');
+      },
+    });
+
+    cmds.push({
+      id: 'app-update',
+      title: 'Проверить обновления Wakizashi на GitHub',
+      sub: `v${state.appVersion}`,
+      run: async () => {
+        if (state.compactMode) await toggleCompactMode(false);
+        setPage('settings');
+        state.appUpdateBusy = true;
+        render();
+        try {
+          state.appUpdateCheck = await api.checkAppUpdate();
+        } finally {
+          state.appUpdateBusy = false;
+          render();
+        }
       },
     });
 
@@ -3643,6 +4071,7 @@
     } else if (ev.type === 'active') {
       if (state.status !== 'stopping') {
         state.status = 'active';
+        state.pausedReason = null;
         state.pid = ev.pid || 0;
         state.startedAt = ev.startedAt || Date.now();
         state.activeStrategy = ev.strategy || state.activeStrategy;
@@ -3653,8 +4082,25 @@
       if (state.status === 'active') {
         sakuraField.burst();
       }
+    } else if (ev.type === 'paused') {
+      if (state.status !== 'stopping') {
+        state.status = 'paused';
+        state.pausedReason = ev.reason || 'VPN';
+        state.pid = 0;
+        state.startedAt = null;
+        state.metrics = null;
+        state.metricsHistory = [];
+      }
+      render();
+    } else if (ev.type === 'quickCheck') {
+      state.quickCheck = { checkedAt: ev.checkedAt, strategy: ev.strategy, checks: ev.checks };
+      if (state.page === 'home' && !state.compactMode) render();
+    } else if (ev.type === 'appUpdate') {
+      state.appUpdateProgress = ev;
+      if (state.page === 'settings' && !state.compactMode) render();
     } else if (ev.type === 'stopped') {
       state.status = 'off';
+      state.pausedReason = null;
       state.pid = 0;
       state.startedAt = null;
       state.progress = null;
@@ -3664,6 +4110,7 @@
       render();
     } else if (ev.type === 'error') {
       state.status = 'off';
+      state.pausedReason = null;
       state.pid = 0;
       state.startedAt = null;
       state.progress = null;
@@ -3687,7 +4134,9 @@
   async function bootstrap() {
     const info = await api.init();
     state.platform = info.platform || 'win32';
+    state.appVersion = info.appVersion || state.appVersion;
     state.version = info.version || '2.0.0';
+    state.domainPresets = info.domainPresets || state.domainPresets;
     state.defaultStrategies = info.defaultStrategies || state.defaultStrategies;
     state.strategies = info.strategies || state.strategies;
     state.releases = Array.isArray(info.releases) ? info.releases : [];
@@ -3712,6 +4161,13 @@
         typeof info.config.autoRestart === 'boolean' ? info.config.autoRestart : true;
       state.netWatchdog =
         typeof info.config.netWatchdog === 'boolean' ? info.config.netWatchdog : true;
+      state.vpnAutoPause =
+        typeof info.config.vpnAutoPause === 'boolean' ? info.config.vpnAutoPause : true;
+      state.autoFallback =
+        typeof info.config.autoFallback === 'boolean' ? info.config.autoFallback : true;
+      state.fallbackStrategies = Array.isArray(info.config.fallbackStrategies)
+        ? info.config.fallbackStrategies
+        : [];
       state.autoStart = Boolean(info.config.autoStart);
       state.startMinimized = Boolean(info.config.startMinimized);
       state.autoConnectOnLaunch = Boolean(info.config.autoConnectOnLaunch);
@@ -3734,6 +4190,8 @@
 
     if (info.snapshot) {
       state.status = info.snapshot.status || 'off';
+      state.pausedReason = info.snapshot.pausedReason || null;
+      state.quickCheck = info.snapshot.lastQuickCheck || null;
       state.pid = info.snapshot.pid || 0;
       state.startedAt = info.snapshot.startedAt || null;
       state.activeStrategy = info.snapshot.strategy || null;

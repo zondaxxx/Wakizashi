@@ -1015,18 +1015,20 @@ const {
   } = {}) {
     const emitter = new EventEmitter();
 
-    let status = 'off'; // 'off' | 'starting' | 'testing' | 'active' | 'restarting' | 'stopping'
+    let status = 'off'; // 'off' | 'starting' | 'testing' | 'active' | 'paused' | 'restarting' | 'stopping'
     let activePid = null;
     let activeStrategy = null;
     let activeExecutable = null;
     let activeProfile = 'all';
     let startedAt = null;
+    let pausedReason = null;
     let progress = null;
     let trials = [];
     let recommended = null;
     let restarts = 0;
     let crashRestarts = 0;
     let lastMetrics = null;
+    let lastQuickCheck = null;
     const logs = [];
 
     let currentAbort = null;
@@ -1045,6 +1047,7 @@ const {
     let lastHealthOkAt = null;
     let lastLaunchTs = 0;
     let restartPromise = null;
+    let triedFallbackStrategies = new Set();
     let activeBundle = null;
     let activeRealCtx = null;
     let activeSetup = null;
@@ -1074,11 +1077,13 @@ const {
         executable: activeExecutable,
         profile: activeProfile,
         startedAt,
+        pausedReason,
         progress,
         trials: trials.slice(),
         recommended,
         restarts,
         lastHealthOkAt,
+        lastQuickCheck,
         metrics: lastMetrics,
         logs: logs.slice(),
         platform,
@@ -1209,6 +1214,7 @@ const {
         }
         watchdogInFlight = true;
         let shouldRecover = false;
+        let fallbackTarget = null;
         try {
           let label;
           if (setup.profile === 'all') {
@@ -1252,22 +1258,64 @@ const {
             return;
           }
           if (watchdogRecoveries >= 3) {
-            if (!watchdogExhaustedLogged) {
-              watchdogExhaustedLogged = true;
-              pushLog(
-                'Обход не отвечает после 3 переподключений — проверьте сеть или активный VPN-туннель'
-              );
+            if (activeSetup?.autoFallback && activeBundle && triedFallbackStrategies.size < 4) {
+              const candidatePool = [
+                ...(Array.isArray(activeSetup.fallbackStrategies)
+                  ? activeSetup.fallbackStrategies
+                  : []),
+                ...STRATEGIES,
+                ...(Array.isArray(activeBundle.strategies) ? activeBundle.strategies : []),
+              ];
+              const seenCandidates = new Set();
+              for (const cand of candidatePool) {
+                if (seenCandidates.has(cand)) continue;
+                seenCandidates.add(cand);
+                if (
+                  Array.isArray(activeBundle.strategies) &&
+                  activeBundle.strategies.includes(cand) &&
+                  !triedFallbackStrategies.has(cand)
+                ) {
+                  fallbackTarget = cand;
+                  break;
+                }
+              }
             }
-            return;
+            if (!fallbackTarget) {
+              if (!watchdogExhaustedLogged) {
+                watchdogExhaustedLogged = true;
+                pushLog(
+                  'Обход не отвечает после 3 переподключений — проверьте сеть или активный VPN-туннель'
+                );
+              }
+              return;
+            }
+          } else {
+            watchdogRecoveries += 1;
+            lastRecoveryTs = Date.now();
+            shouldRecover = true;
           }
-
-          watchdogRecoveries += 1;
-          lastRecoveryTs = Date.now();
-          shouldRecover = true;
         } catch {
           // Ignore transient probe/cancellation errors
         } finally {
           watchdogInFlight = false;
+        }
+
+        if (
+          fallbackTarget &&
+          status === 'active' &&
+          activeSetup?.netWatchdog &&
+          !(signal && signal.aborted) &&
+          !restartPromise
+        ) {
+          triedFallbackStrategies.add(fallbackTarget);
+          activeStrategy = fallbackTarget;
+          if (lastStartOpts) lastStartOpts.strategy = fallbackTarget;
+          watchdogRecoveries = 0;
+          watchdogExhaustedLogged = false;
+          lastRecoveryTs = Date.now();
+          pushLog(`Стратегия не отвечает — автопереключение на резервную ${fallbackTarget}…`);
+          void restartActive({ reason: 'fallback', flushDns: true }).catch(() => {});
+          return;
         }
 
         if (
@@ -1579,6 +1627,10 @@ const {
           typeof opts?.youtubeWsMode === 'string' ? opts.youtubeWsMode : 'ws-disorder',
         autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : true,
         netWatchdog: opts?.netWatchdog !== false,
+        autoFallback: opts?.autoFallback !== false,
+        fallbackStrategies: Array.isArray(opts?.fallbackStrategies)
+          ? opts.fallbackStrategies.filter(isValidStrategyFilename)
+          : [],
       };
     }
 
@@ -1675,6 +1727,7 @@ const {
       activeStrategy = strategy;
       activeExecutable = null;
       progress = null;
+      pausedReason = null;
       restarts = 0;
       crashRestarts = 0;
       lastMetrics = null;
@@ -1683,6 +1736,7 @@ const {
       watchdogExhaustedLogged = false;
       lastRecoveryTs = 0;
       lastHealthOkAt = null;
+      triedFallbackStrategies = new Set([strategy]);
       activeBundle = null;
       activeRealCtx = null;
       activeSetup = setup;
@@ -1823,6 +1877,22 @@ const {
 
           checkCancel(controller.signal);
           const choice = recommend(baseline, collected);
+          const passingStrategies = collected
+            .filter(
+              (t) =>
+                Array.isArray(t.checks) &&
+                t.checks.length === baseline.checks.length &&
+                t.checks.every((c) => c.passes === 2)
+            )
+            .map((t) => ({
+              strategy: t.strategy,
+              totalLatency: t.checks.reduce(
+                (sum, c) => sum + (typeof c.latencyMs === 'number' ? c.latencyMs : 60000),
+                0
+              ),
+            }))
+            .sort((a, b) => a.totalLatency - b.totalLatency)
+            .map((x) => x.strategy);
           recommended = choice;
           status = 'off';
           activeExecutable = null;
@@ -1833,7 +1903,7 @@ const {
               ? `Рекомендация: ${choice}. Ожидает подтверждения.`
               : 'Подбор завершён без рекомендации.'
           );
-          emitEvent({ type: 'done', recommended: choice });
+          emitEvent({ type: 'done', recommended: choice, passingStrategies });
         } catch (err) {
           await killOwnedChild();
           status = 'off';
@@ -1859,8 +1929,10 @@ const {
       if (status === 'off') {
         return;
       }
-      const wasActive = status === 'active' || status === 'restarting';
+      const wasActive =
+        status === 'active' || status === 'restarting' || status === 'paused';
       status = 'stopping';
+      pausedReason = null;
       stopTelemetry();
       stopWatchdog();
       if (currentAbort) {
@@ -1878,6 +1950,7 @@ const {
         activePid = null;
         activeExecutable = null;
         startedAt = null;
+        pausedReason = null;
         progress = null;
         lastMetrics = null;
         currentAbort = null;
@@ -1887,6 +1960,126 @@ const {
         pushLog('Остановлено');
         emitEvent({ type: 'stopped' });
       }
+    }
+
+    async function pause({ reason = 'VPN' } = {}) {
+      if (status !== 'active') {
+        return { ok: false };
+      }
+      if (restartPromise) {
+        await restartPromise.catch(() => {});
+      }
+      if (status !== 'active') {
+        return { ok: false };
+      }
+      stopTelemetry();
+      stopWatchdog();
+      await killOwnedChild();
+      status = 'paused';
+      pausedReason = String(reason || 'VPN');
+      activePid = null;
+      startedAt = null;
+      lastMetrics = null;
+      pushLog(`Обход поставлен на паузу (${pausedReason})`);
+      emitEvent({ type: 'paused', reason: pausedReason, strategy: activeStrategy });
+      return { ok: true, reason: pausedReason };
+    }
+
+    async function resume({ flushDns = true } = {}) {
+      if (restartPromise) {
+        return restartPromise;
+      }
+      if (
+        status !== 'paused' ||
+        !lastStartOpts ||
+        !activeRealCtx ||
+        !activeSetup ||
+        !currentAbort
+      ) {
+        return { ok: false };
+      }
+
+      status = 'restarting';
+      pausedReason = null;
+      restarts += 1;
+      const strategy = activeStrategy;
+      const setup = activeSetup;
+      const realCtx = activeRealCtx;
+      const signal = currentAbort.signal;
+
+      pushLog('Возобновление обхода после отключения VPN…');
+      emitEvent({ type: 'restarting', attempt: restarts, max: 3, reason: 'resume-vpn' });
+
+      restartPromise = (async () => {
+        try {
+          checkCancel(signal);
+          if (restartSettleMs > 0) {
+            await sleep(restartSettleMs, signal);
+          }
+          if (flushDns && typeof realCtx.flushDns === 'function') {
+            try {
+              await realCtx.flushDns(signal);
+            } catch {
+              // ignore DNS flush errors
+            }
+          }
+          checkCancel(signal);
+          const bundle = openBundle(setup.folder);
+          activeBundle = bundle;
+          const nextChild = await realCtx.startProcess(bundle, setup, strategy, signal);
+          lastLaunchTs = Date.now();
+          status = 'active';
+          activePid = nextChild.pid || 0;
+          activeExecutable = bundle.executable;
+          startedAt = Date.now();
+          watchdogRecoveries = 0;
+          watchdogExhaustedLogged = false;
+          attachRealWatcher(realCtx, bundle, nextChild, strategy, setup, signal);
+          startTelemetry(realCtx, activePid, signal);
+          startWatchdog(realCtx, setup, signal);
+          pushLog(`${bundle.executable} возобновлён после паузы · PID ${activePid}`);
+          emitEvent({
+            type: 'active',
+            pid: activePid,
+            strategy,
+            executable: bundle.executable,
+            profile: setup.profile,
+            startedAt,
+            restarts,
+            reason: 'resume-vpn',
+          });
+          return { ok: true };
+        } catch (err) {
+          await killOwnedChild();
+          if (status !== 'stopping') {
+            status = 'off';
+            activePid = null;
+            activeExecutable = null;
+            startedAt = null;
+            currentAbort = null;
+            activeBundle = null;
+            activeRealCtx = null;
+            activeSetup = null;
+          }
+          if (err && err.isCancelled) {
+            if (status !== 'stopping') {
+              pushLog('Остановлено');
+              emitEvent({ type: 'stopped' });
+            }
+            return { ok: false, cancelled: true };
+          }
+          const msg = err ? err.message : String(err);
+          if (status !== 'stopping') {
+            pushLog(msg);
+            emitEvent({ type: 'error', message: msg });
+          }
+          return { ok: false, error: msg };
+        } finally {
+          restartPromise = null;
+        }
+      })();
+
+      return restartPromise;
     }
 
     async function restartActive({ reason = 'manual', flushDns = false } = {}) {
@@ -1907,11 +2100,19 @@ const {
       const reasonMap = {
         'network-change': 'Изменение сети / VPN',
         watchdog: 'Потеря отклика обхода',
+        fallback: 'Переключение на резервную стратегию',
+        switch: 'Смена стратегии',
         resume: 'Выход из сна',
         manual: 'Ручное переподключение',
       };
       const reasonLabel = reasonMap[reason] || 'Переподключение';
-      if (reason === 'network-change' || reason === 'manual' || reason === 'resume') {
+      if (
+        reason === 'network-change' ||
+        reason === 'manual' ||
+        reason === 'resume' ||
+        reason === 'fallback' ||
+        reason === 'switch'
+      ) {
         watchdogRecoveries = 0;
         watchdogExhaustedLogged = false;
       }
@@ -2001,14 +2202,105 @@ const {
       return restartPromise;
     }
 
-    function setRuntimeOptions({ autoRestart, netWatchdog } = {}) {
+    async function switchStrategy(nextStrategy) {
+      if (!isValidStrategyFilename(nextStrategy)) {
+        throw new Error('Стратегия не поддерживается.');
+      }
+      if (status === 'paused') {
+        activeStrategy = nextStrategy;
+        if (lastStartOpts) lastStartOpts.strategy = nextStrategy;
+        triedFallbackStrategies = new Set([nextStrategy]);
+        pushLog(`Выбрана стратегия ${nextStrategy} (будет запущена после паузы)`);
+        return { ok: true, deferred: true };
+      }
+      if (status !== 'active') {
+        return { ok: false };
+      }
+      activeStrategy = nextStrategy;
+      if (lastStartOpts) lastStartOpts.strategy = nextStrategy;
+      triedFallbackStrategies = new Set([nextStrategy]);
+      watchdogRecoveries = 0;
+      watchdogExhaustedLogged = false;
+      return restartActive({ reason: 'switch', flushDns: false });
+    }
+
+    async function quickCheck(opts = {}) {
+      const profile = activeSetup ? activeSetup.profile : opts?.profile || 'all';
+      if (!PROFILE_IDS.has(profile)) {
+        throw new Error('Неизвестный профиль.');
+      }
+      let game = activeSetup ? activeSetup.game : null;
+      if (!game && typeof opts?.game === 'string' && opts.game.trim()) {
+        if (profile === 'games' || profile === 'all') {
+          game = parseSocketAddr(opts.game);
+        }
+      }
+      if (profile === 'games' && !game) {
+        throw new Error('Укажите IP и порт игрового сервера в разделе «Профили».');
+      }
+
+      const setup = { profile, game };
+      const realCtx = activeRealCtx || createRealContext();
+      const signal = currentAbort ? currentAbort.signal : undefined;
+      const labels = labelsFor(profile, game);
+      const checks = [];
+
+      for (const label of labels) {
+        let measured = null;
+        try {
+          measured = await realCtx.probe(setup, label, signal);
+        } catch (err) {
+          if (err && err.isCancelled) throw err;
+          measured = null;
+        }
+        const checkObj = {
+          label,
+          passes: measured !== null ? 2 : 0,
+          latencyMs: measured,
+        };
+        if (label === 'YouTube · HTTPS') {
+          let previewMs = null;
+          try {
+            previewMs = await realCtx.probe(setup, 'YouTube · Превью', signal);
+          } catch (err) {
+            if (err && err.isCancelled) throw err;
+            previewMs = null;
+          }
+          checkObj.extra = {
+            label: 'Превью (i.ytimg.com)',
+            ok: previewMs !== null,
+            latencyMs: previewMs,
+          };
+        }
+        checks.push(checkObj);
+      }
+
+      const checkedAt = new Date().toISOString();
+      lastHealthOkAt = checks.every((c) => c.passes === 2) ? Date.now() : lastHealthOkAt;
+      lastQuickCheck = {
+        checkedAt,
+        strategy: activeStrategy || (typeof opts?.strategy === 'string' ? opts.strategy : null),
+        checks,
+      };
+      emitEvent({ type: 'quickCheck', ...lastQuickCheck });
+      return { ok: true, ...lastQuickCheck };
+    }
+
+    function setRuntimeOptions({ autoRestart, netWatchdog, autoFallback, fallbackStrategies } = {}) {
+      const cleanFallbacks = Array.isArray(fallbackStrategies)
+        ? fallbackStrategies.filter(isValidStrategyFilename)
+        : null;
       if (lastStartOpts) {
         if (typeof autoRestart === 'boolean') lastStartOpts.autoRestart = autoRestart;
         if (typeof netWatchdog === 'boolean') lastStartOpts.netWatchdog = netWatchdog;
+        if (typeof autoFallback === 'boolean') lastStartOpts.autoFallback = autoFallback;
+        if (cleanFallbacks) lastStartOpts.fallbackStrategies = cleanFallbacks;
       }
       if (activeSetup) {
         if (typeof autoRestart === 'boolean') activeSetup.autoRestart = autoRestart;
         if (typeof netWatchdog === 'boolean') activeSetup.netWatchdog = netWatchdog;
+        if (typeof autoFallback === 'boolean') activeSetup.autoFallback = autoFallback;
+        if (cleanFallbacks) activeSetup.fallbackStrategies = cleanFallbacks;
       }
       if (status === 'active' && activeRealCtx && activeSetup && currentAbort) {
         if (typeof netWatchdog === 'boolean') {
@@ -2033,6 +2325,10 @@ const {
       start,
       autotest,
       stop,
+      pause,
+      resume,
+      switchStrategy,
+      quickCheck,
       restartActive,
       setRuntimeOptions,
       dispose,

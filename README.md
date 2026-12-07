@@ -44,7 +44,7 @@
 
 | Вариант | Что внутри | Кому подойдёт | Ссылка |
 |---|---|---|---|
-| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.3.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.3.exe) |
+| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.1.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.1.0.exe) |
 | **Портативная сборка (ZIP)** | Распакованное приложение без инсталлятора, встроенный запрос прав UAC | Переносной запуск / ручная установка | [**Скачать `Wakizashi-win32-x64.zip`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-win32-x64.zip) |
 | **Контрольные суммы** | Хэши релизных файлов | Проверка целостности сборок | [**`SHA256SUMS.txt`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/SHA256SUMS.txt) |
 
@@ -91,15 +91,16 @@
 
 ### 3. Tunnel Guard — защита от конфликтующих туннелей и DPI
 Перед запуском и в диагностике Wakizashi проверяет окружение на конфликты:
-- **VPN/TUN-клиенты:** `Happ`, `Sing-Box`, `Hiddify`, `Nekoray` / `Nekobox`, `Clash` / `Clash Verge` / `Mihomo`, `AmneziaVPN` / `AmneziaWG`, `WireGuard`, `Cloudflare WARP`, `OpenVPN`, `Tailscale`, `ZeroTier`, `v2rayN`.
+- **VPN/TUN-клиенты и Smart VPN Pause:** `Happ`, `Sing-Box`, `Hiddify`, `Nekoray` / `Nekobox`, `Clash` / `Clash Verge` / `Mihomo`, `AmneziaVPN` / `AmneziaWG`, `WireGuard`, `Cloudflare WARP`, `OpenVPN`, `Tailscale`, `ZeroTier`, `v2rayN`. При активном **Smart VPN Pause** Wakizashi ставит обход на паузу, пока работает VPN-адаптер, и сам возобновляет его после отключения туннеля.
+- **Авто-fallback стратегий и сброс WinDivert:** если стратегия перестаёт отвечать после 3 переподключений watchdog, движок автоматически переключается на следующую рабочую стратегию из пакета; в Диагностике доступна кнопка **«Сброс WinDivert и DNS»**.
 - **Виртуальные сетевые адаптеры (`Wintun`, `Sing-Tun`, `WireGuard`)** через PowerShell `Get-NetAdapter` (исключая безопасные адаптеры Hyper-V / WSL / VMware / VirtualBox).
 - **Сторонние DPI-утилиты и фильтры трафика:** чужие `winws.exe` / `winws2.exe`, `GoodbyeDPI`, службы WinDivert, `AdGuard`, `Killer`, `cFosSpeed`, `GameFirst`, а также активный системный прокси Windows.
 
 ### 4. Автоподбор, диагностика и управление
 - **Три режима проверки:** **Быстрый** (4 базовые стратегии), **Полный** (все найденные `general*.bat` из папки Flowseal) и проверка **одной выбранной стратегии**.
-- **Двойная верификация целей:** проверяет `YouTube · HTTPS` (плюс доп. проверку превью `i.ytimg.com`), `Discord · HTTPS` и (при указании сервера) игровой порт. При равной стабильности выбирает вариант с минимальной задержкой.
-- **Палитра команд `Ctrl+K`**, быстрая смена вкладок `Alt+1`–`Alt+5`, компактный мини-виджет `380×500`, сворачивание в трей, глобальная горячая клавиша (`Ctrl+Shift+Z`), автоперезапуск при падении `winws`/`winws2`, выход из сна и **тихий автозапуск без окна UAC** через Планировщик заданий Windows.
-- **Пользовательские списки:** встроенный редактор `lists/list-general-user.txt` и `lists/list-exclude-user.txt`, экспорт/импорт конфигурации (`JSON`) и обезличенный диагностический отчёт.
+- **Двойная верификация целей и STUN UDP:** проверяет `YouTube · HTTPS` (плюс доп. проверку превью `i.ytimg.com`), `Discord · HTTPS`, голосовую связь по **UDP/STUN** и (при указании сервера) игровой порт. Доступна быстрая живая проверка прямо с главной без остановки `winws2`.
+- **Палитра команд `Ctrl+K` и управление из трея:** смена вкладок `Alt+1`–`Alt+5`, мини-виджет `380×500`, выбор стратегии прямо из меню трея, пинг сервисов в тултипе трея, горячая клавиша (`Ctrl+Shift+Z`), автообновление самого Wakizashi с GitHub Releases по `SHA256SUMS.txt`, автоперезапуск при падении `winws`/`winws2`, выход из сна и **тихий автозапуск без окна UAC**.
+- **Пользовательские списки и 1-клик пресеты:** быстрые чипы сервисов (OpenAI, Twitch, Instagram, Spotify, Steam, банки/РФ) и редактор `lists/list-general-user.txt` / `lists/list-exclude-user.txt`, экспорт/импорт конфигурации (`JSON`) и обезличенный отчёт.
 
 ### 5. Японская эстетика *Yozakura* и *Washi*
 - Две темы (**Ёдзакура** / **Васи**), **5 цветовых акцентов** (`Сакура`, `Киноварь`, `Матча`, `Индиго`, `Кинцуги`), **3 пресета локальной вариативной типографики** (`Cormorant Garamond`, `Lora`, `Manrope`, `JetBrains Mono` — self-hosted WOFF2 без запросов в сеть).

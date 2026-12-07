@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isValidStrategyFilename } = require('./engine.cjs');
 
 const VALID_PROFILES = new Set(['all', 'games', 'video', 'chat']);
 const VALID_AUTOTEST_MODES = new Set(['fast', 'full']);
@@ -33,6 +34,9 @@ const DEFAULT_CONFIG = Object.freeze({
   minimizeToTray: true,
   autoRestart: true,
   netWatchdog: true,
+  vpnAutoPause: true,
+  autoFallback: true,
+  fallbackStrategies: [],
   autoStart: false,
   startMinimized: false,
   autoConnectOnLaunch: false,
@@ -67,6 +71,21 @@ function sanitizeWindowBounds(raw) {
     return null;
   }
   return { x, y, width, height };
+}
+
+function sanitizeFallbackStrategies(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean) || !isValidStrategyFilename(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 10) break;
+  }
+  return out;
 }
 
 function sanitizePresets(raw) {
@@ -116,6 +135,15 @@ function sanitizeConfig(raw, fallbackFolder = '') {
       typeof input.autoRestart === 'boolean' ? input.autoRestart : DEFAULT_CONFIG.autoRestart,
     netWatchdog:
       typeof input.netWatchdog === 'boolean' ? input.netWatchdog : DEFAULT_CONFIG.netWatchdog,
+    vpnAutoPause:
+      typeof input.vpnAutoPause === 'boolean'
+        ? input.vpnAutoPause
+        : DEFAULT_CONFIG.vpnAutoPause,
+    autoFallback:
+      typeof input.autoFallback === 'boolean'
+        ? input.autoFallback
+        : DEFAULT_CONFIG.autoFallback,
+    fallbackStrategies: sanitizeFallbackStrategies(input.fallbackStrategies),
     autoStart:
       typeof input.autoStart === 'boolean' ? input.autoStart : DEFAULT_CONFIG.autoStart,
     startMinimized:
@@ -162,6 +190,7 @@ function cloneConfig(cfg) {
     ...cfg,
     windowBounds: cfg.windowBounds ? { ...cfg.windowBounds } : null,
     gamePresets: cfg.gamePresets.map((p) => ({ ...p })),
+    fallbackStrategies: Array.isArray(cfg.fallbackStrategies) ? cfg.fallbackStrategies.slice() : [],
   };
 }
 

@@ -2,9 +2,103 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const dgram = require('node:dgram');
 const { execFile } = require('node:child_process');
 const { openBundle } = require('./engine.cjs');
 const { scanConflicts } = require('./conflicts.cjs');
+
+const DEFAULT_STUN_SERVERS = Object.freeze([
+  Object.freeze(['stun.cloudflare.com', 3478]),
+  Object.freeze(['stun.l.google.com', 19302]),
+]);
+
+/** Build an RFC 5389 STUN Binding Request packet and return { packet, txId }. */
+function buildStunBindingRequest(txId = crypto.randomBytes(12)) {
+  const packet = Buffer.alloc(20);
+  packet.writeUInt16BE(0x0001, 0); // Binding Request
+  packet.writeUInt16BE(0x0000, 2); // Message length
+  packet.writeUInt32BE(0x2112a442, 4); // Magic cookie
+  Buffer.from(txId).copy(packet, 8, 0, 12);
+  return { packet, txId: packet.subarray(8, 20) };
+}
+
+/** Probe a single UDP STUN endpoint and verify matching magic cookie & transaction ID. */
+function probeSingleStunServer(host, port, timeoutMs = 2500, dgramImpl = dgram) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket;
+    let timer = null;
+    const { packet, txId } = buildStunBindingRequest();
+    const started = Date.now();
+
+    const finish = (ok, detail = '') => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (socket) {
+        try {
+          socket.close();
+        } catch {
+          // ignore socket close errors
+        }
+      }
+      resolve({
+        ok,
+        server: `${host}:${port}`,
+        latencyMs: ok ? Date.now() - started : null,
+        error: ok ? null : detail || 'Таймаут STUN UDP',
+      });
+    };
+
+    try {
+      socket = dgramImpl.createSocket('udp4');
+    } catch (err) {
+      finish(false, err ? err.message : 'UDP socket недоступен');
+      return;
+    }
+
+    timer = setTimeout(() => finish(false, 'Таймаут STUN UDP'), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    socket.once('error', (err) => finish(false, err ? err.message : 'Ошибка UDP'));
+    socket.on('message', (msg) => {
+      if (!Buffer.isBuffer(msg) || msg.length < 20) return;
+      if (msg.readUInt32BE(4) !== 0x2112a442) return;
+      if (!msg.subarray(8, 20).equals(txId)) return;
+      finish(true);
+    });
+
+    try {
+      socket.send(packet, port, host, (err) => {
+        if (err) finish(false, err.message);
+      });
+    } catch (err) {
+      finish(false, err ? err.message : 'Не удалось отправить STUN-запрос');
+    }
+  });
+}
+
+/** Probe Discord-compatible UDP/STUN voice connectivity across fallback STUN servers. */
+async function probeStunUdp({
+  servers = DEFAULT_STUN_SERVERS,
+  timeoutMs = 2500,
+  dgramImpl = dgram,
+} = {}) {
+  for (const entry of Array.isArray(servers) ? servers : DEFAULT_STUN_SERVERS) {
+    const [host, port] = Array.isArray(entry) ? entry : ['stun.cloudflare.com', 3478];
+    const res = await probeSingleStunServer(host, port, timeoutMs, dgramImpl);
+    if (res.ok) {
+      return res;
+    }
+  }
+  return {
+    ok: false,
+    server: Array.isArray(servers) && servers[0] ? `${servers[0][0]}:${servers[0][1]}` : 'stun.cloudflare.com:3478',
+    latencyMs: null,
+    error: 'UDP/STUN не отвечает — голос Discord может быть заблокирован',
+  };
+}
 
 const ENDPOINTS = Object.freeze([
   { id: 'youtube', label: 'youtube.com', url: 'https://www.youtube.com/' },
@@ -56,6 +150,7 @@ async function runHealthCheck({
   ownPid = null,
   env = process.env,
   execFileImpl = execFile,
+  dgramImpl = dgram,
 } = {}) {
   const items = [];
   let conflicts = await scanConflicts({ platform, env, ownPid, execFileImpl });
@@ -142,6 +237,12 @@ async function runHealthCheck({
       title: 'Доступность сервисов',
       status: 'info',
       detail: 'Проверка через Windows curl.exe доступна только в Windows',
+    });
+    items.push({
+      id: 'voice_udp',
+      title: 'Голос и UDP (STUN)',
+      status: 'info',
+      detail: 'Проверка голоса Discord по UDP/STUN выполняется в Windows',
     });
   } else {
     const systemRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
@@ -257,6 +358,16 @@ async function runHealthCheck({
       status: allOk ? 'ok' : 'warn',
       detail: epResults.map((r) => r.detail).join(' · '),
     });
+
+    const stunRes = await probeStunUdp({ dgramImpl });
+    items.push({
+      id: 'voice_udp',
+      title: 'Голос и UDP (STUN)',
+      status: stunRes.ok ? 'ok' : 'warn',
+      detail: stunRes.ok
+        ? `STUN UDP открыт (${stunRes.server}, ${stunRes.latencyMs} мс)`
+        : stunRes.error,
+    });
   }
 
   return {
@@ -266,10 +377,54 @@ async function runHealthCheck({
   };
 }
 
+/** Kill lingering winws processes, reset WinDivert driver service, and flush DNS cache. */
+async function resetWinDivertAndNetwork({
+  platform = process.platform,
+  env = process.env,
+  execFileImpl = execFile,
+} = {}) {
+  if (platform !== 'win32') {
+    return {
+      ok: false,
+      error: 'Аварийный сброс WinDivert и DNS поддерживается только в Windows.',
+    };
+  }
+  const sysRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+  const sys32 = path.win32.join(sysRoot, 'System32');
+  const taskkillPath = path.win32.join(sys32, 'taskkill.exe');
+  const scPath = path.win32.join(sys32, 'sc.exe');
+  const ipconfigPath = path.win32.join(sys32, 'ipconfig.exe');
+
+  const commands = [
+    { name: 'taskkill winws2', cmd: taskkillPath, args: ['/F', '/IM', 'winws2.exe'] },
+    { name: 'taskkill winws', cmd: taskkillPath, args: ['/F', '/IM', 'winws.exe'] },
+    { name: 'sc stop WinDivert', cmd: scPath, args: ['stop', 'WinDivert'] },
+    { name: 'sc delete WinDivert', cmd: scPath, args: ['delete', 'WinDivert'] },
+    { name: 'sc stop WinDivert14', cmd: scPath, args: ['stop', 'WinDivert14'] },
+    { name: 'sc delete WinDivert14', cmd: scPath, args: ['delete', 'WinDivert14'] },
+    { name: 'ipconfig /flushdns', cmd: ipconfigPath, args: ['/flushdns'] },
+  ];
+
+  const steps = [];
+  for (const item of commands) {
+    const res = await execAsync(execFileImpl, item.cmd, item.args, 4500);
+    steps.push({ name: item.name, ok: res.ok });
+  }
+
+  const dnsOk = steps[steps.length - 1]?.ok;
+  return {
+    ok: true,
+    steps,
+    summary: dnsOk
+      ? 'Процессы winws остановлены, службы WinDivert сброшены и кэш DNS очищен.'
+      : 'Процессы winws и службы WinDivert сброшены (DNS flush вернул предупреждение).',
+  };
+}
+
 function formatDiagnosticReport({
   platform = process.platform,
   osRelease = os.release(),
-  appVersion = '1.0.1',
+  appVersion = '1.1.0',
   flowsealVersion = '2.0.0',
   config = {},
   snapshot = {},
@@ -329,6 +484,8 @@ function formatDiagnosticReport({
 module.exports = {
   ENDPOINTS,
   redactPaths,
+  probeStunUdp,
+  resetWinDivertAndNetwork,
   runHealthCheck,
   formatDiagnosticReport,
 };
