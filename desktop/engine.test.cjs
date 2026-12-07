@@ -56,11 +56,23 @@ const {
   downloadAppUpdate,
 } = require('./app-updater.cjs');
 const {
+  DOMAIN_PRESET_CATEGORIES,
   INCLUDE_DOMAIN_PRESETS,
   EXCLUDE_DOMAIN_PRESETS,
+  STARTER_RF_PRESET_IDS,
   isPresetActive,
   toggleDomainPreset,
+  applyManyPresets,
 } = require('./domain-presets.cjs');
+const {
+  DNS_PRESETS,
+  buildDnsQueryPacket,
+  probeDnsServer,
+  matchDnsPreset,
+  parseDnsAdaptersJson,
+  getSystemDnsStatus,
+  applySystemDns,
+} = require('./dns-presets.cjs');
 const {
   YTIMG_DOMAINS,
   parseManagedHostsStatus,
@@ -1941,9 +1953,17 @@ test('probeStunUdp and resetWinDivertAndNetwork handle STUN response and System3
 });
 
 test('domain presets toggle idempotently while preserving user comments', () => {
+  assert.equal(DOMAIN_PRESET_CATEGORIES.length, 6);
+  assert.equal(INCLUDE_DOMAIN_PRESETS.length >= 25, true);
+  assert.equal(EXCLUDE_DOMAIN_PRESETS.length >= 3, true);
+  assert.equal(STARTER_RF_PRESET_IDS.includes('openai'), true);
+
+  for (const catId of ['ai', 'social', 'media', 'games', 'dev']) {
+    assert.equal(INCLUDE_DOMAIN_PRESETS.some((p) => p.category === catId), true);
+  }
+
   const openai = INCLUDE_DOMAIN_PRESETS.find((p) => p.id === 'openai');
   assert.ok(openai);
-  assert.equal(EXCLUDE_DOMAIN_PRESETS.length >= 2, true);
 
   const initial = '# custom comment\nexample.com\n';
   assert.equal(isPresetActive(initial, openai.domains), false);
@@ -1956,6 +1976,11 @@ test('domain presets toggle idempotently while preserving user comments', () => 
   assert.equal(isPresetActive(removed, openai.domains), false);
   assert.equal(removed.includes('example.com'), true);
   assert.equal(removed.includes('# custom comment'), true);
+
+  const claude = INCLUDE_DOMAIN_PRESETS.find((p) => p.id === 'claude');
+  const multi = applyManyPresets(initial, [openai.domains, claude.domains]);
+  assert.equal(isPresetActive(multi, openai.domains), true);
+  assert.equal(isPresetActive(multi, claude.domains), true);
 });
 
 test('app-updater compares semver, checks GitHub latest, and enforces SHA-256 checksums', async () => {
@@ -2076,4 +2101,113 @@ test('store sanitizes vpnAutoPause, autoFallback, and fallbackStrategies', () =>
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Windows DNS', async () => {
+  const xbox = DNS_PRESETS.find((p) => p.id === 'xbox-dns');
+  assert.ok(xbox);
+  assert.deepEqual([...xbox.servers], ['176.99.11.77', '80.78.247.254']);
+
+  const q = buildDnsQueryPacket('openai.com', Buffer.from([0x12, 0x34]));
+  assert.equal(q.readUInt16BE(0), 0x1234);
+  assert.equal(q.readUInt16BE(2), 0x0100);
+
+  assert.equal(matchDnsPreset([]), 'auto');
+  assert.equal(matchDnsPreset(['176.99.11.77', '80.78.247.254']), 'xbox-dns');
+  assert.equal(matchDnsPreset(['212.109.221.20']), 'comss-dns');
+  assert.equal(matchDnsPreset(['9.9.9.9']), 'custom');
+
+  // Probe ignores wrong txId first, then accepts matching QR response
+  const fakeDgram = {
+    createSocket() {
+      const sock = new EventEmitter();
+      sock.close = () => {};
+      sock.send = (packet, port, host, cb) => {
+        assert.equal(port, 53);
+        assert.equal(host, '176.99.11.77');
+        cb(null);
+        setTimeout(() => {
+          const wrongResp = Buffer.alloc(12);
+          wrongResp.writeUInt16BE(0x9999, 0);
+          wrongResp[2] = 0x81;
+          sock.emit('message', wrongResp);
+
+          const goodResp = Buffer.alloc(12);
+          packet.subarray(0, 2).copy(goodResp, 0);
+          goodResp[2] = 0x81;
+          sock.emit('message', goodResp);
+        }, 5);
+      };
+      return sock;
+    },
+  };
+  const probed = await probeDnsServer('176.99.11.77', { timeoutMs: 300, dgramImpl: fakeDgram });
+  assert.equal(probed.ok, true);
+  assert.equal(probed.ip, '176.99.11.77');
+
+  // Physical vs VPN/tunnel filtering
+  const parsedAdapters = parseDnsAdaptersJson(
+    JSON.stringify([
+      { InterfaceIndex: 5, Name: 'Ethernet', InterfaceDescription: 'Realtek PCIe', Servers: ['176.99.11.77', '80.78.247.254'] },
+      { InterfaceIndex: 9, Name: 'Happ', InterfaceDescription: 'Wintun Userspace Tunnel', Servers: ['10.0.0.1'] },
+      { InterfaceIndex: 12, Name: 'vEthernet (WSL)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter', Servers: [] },
+    ])
+  );
+  assert.equal(parsedAdapters.length, 1);
+  assert.equal(parsedAdapters[0].name, 'Ethernet');
+
+  const darwinSt = await getSystemDnsStatus({ platform: 'darwin' });
+  assert.equal(darwinSt.supported, false);
+
+  const darwinApply = await applySystemDns({ presetId: 'xbox-dns', platform: 'darwin' });
+  assert.equal(darwinApply.ok, false);
+
+  const invalidCustom = await applySystemDns({ presetId: 'custom', customServers: ['not-an-ip'], platform: 'win32' });
+  assert.equal(invalidCustom.ok, false);
+
+  const ranPs = [];
+  let curServers = [];
+  const fakeExec = (cmd, args, opts, cb) => {
+    ranPs.push({ cmd, args, env: opts?.env });
+    if (cmd.endsWith('powershell.exe') && args.some((a) => a.includes('Get-NetAdapter'))) {
+      cb(
+        null,
+        JSON.stringify([{ InterfaceIndex: 5, Name: 'Ethernet', InterfaceDescription: 'Realtek', Servers: curServers }]),
+        ''
+      );
+      return;
+    }
+    if (cmd.endsWith('powershell.exe') && args.some((a) => a.includes('Set-DnsClientServerAddress'))) {
+      const srv = opts?.env?.WAK_DNS_SERVERS || '';
+      curServers = srv ? srv.split(',') : [];
+      cb(null, '', '');
+      return;
+    }
+    cb(null, '', '');
+  };
+
+  const applied = await applySystemDns({ presetId: 'xbox-dns', platform: 'win32', execFileImpl: fakeExec });
+  assert.equal(applied.ok, true);
+  assert.deepEqual(applied.servers, ['176.99.11.77', '80.78.247.254']);
+  assert.equal(applied.status.activePresetId, 'xbox-dns');
+  assert.equal(ranPs.some((r) => r.cmd.endsWith('ipconfig.exe') && r.args[0] === '/flushdns'), true);
+
+  const reset = await applySystemDns({ presetId: 'auto', platform: 'win32', execFileImpl: fakeExec });
+  assert.equal(reset.ok, true);
+  assert.deepEqual(reset.servers, []);
+  assert.equal(reset.status.activePresetId, 'auto');
+
+  const denied = await applySystemDns({
+    presetId: 'xbox-dns',
+    platform: 'win32',
+    execFileImpl: (cmd, args, _opts, cb) => {
+      if (cmd.endsWith('powershell.exe') && args.some((a) => a.includes('Get-NetAdapter'))) {
+        cb(null, JSON.stringify([{ InterfaceIndex: 5, Name: 'Ethernet', InterfaceDescription: 'Realtek', Servers: [] }]), '');
+        return;
+      }
+      cb(new Error('Access is denied'), '', 'PermissionDenied');
+    },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.includes('администратора'), true);
 });

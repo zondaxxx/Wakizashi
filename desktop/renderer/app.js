@@ -27,9 +27,16 @@
 
   const state = {
     platform: 'win32',
-    appVersion: '1.1.0',
+    appVersion: '1.2.0',
     version: '2.0.0',
-    domainPresets: { include: [], exclude: [] },
+    domainPresets: { categories: [], include: [], exclude: [], starterIds: [] },
+    presetCategory: 'all',
+    dnsPresets: [],
+    dnsStatus: { supported: false, adapters: [], activePresetId: 'auto', activeServers: [] },
+    dnsProbe: null,
+    dnsBusy: false,
+    dnsCustomPrimary: '',
+    dnsCustomSecondary: '',
     defaultStrategies: [
       'general.bat',
       'general (ALT).bat',
@@ -1880,22 +1887,76 @@
       return kept.length > 0 ? `${kept.join('\n')}\n` : '';
     };
 
-    const includePresets = Array.isArray(state.domainPresets?.include)
+    const presetCategories = Array.isArray(state.domainPresets?.categories)
+      ? state.domainPresets.categories
+      : [];
+    const includePresetsAll = Array.isArray(state.domainPresets?.include)
       ? state.domainPresets.include
       : [];
+    const includePresets =
+      state.presetCategory === 'all'
+        ? includePresetsAll
+        : includePresetsAll.filter((p) => p.category === state.presetCategory);
     const excludePresets = Array.isArray(state.domainPresets?.exclude)
       ? state.domainPresets.exclude
       : [];
+    const starterIds = Array.isArray(state.domainPresets?.starterIds)
+      ? state.domainPresets.starterIds
+      : [];
+
+    const appendMissingDomainsText = (listText, domains) => {
+      const targets = (domains || []).map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+      const existing = new Set();
+      const kept = [];
+      for (const line of String(listText || '').split(/\r?\n/)) {
+        const clean = line.trim().toLowerCase();
+        if (clean && !clean.startsWith('#')) existing.add(clean);
+        if (line.trim() !== '' || kept.length > 0) kept.push(line.replace(/\r$/, ''));
+      }
+      while (kept.length > 0 && kept[kept.length - 1].trim() === '') kept.pop();
+      for (const d of targets) {
+        if (!existing.has(d)) {
+          existing.add(d);
+          kept.push(d);
+        }
+      }
+      return kept.length > 0 ? `${kept.join('\n')}\n` : '';
+    };
 
     const hasFolder = Boolean(state.folderStatus && state.folderStatus.ok);
     const listsCard = el(
       'section',
       { className: 'card' },
-      el('h3', { className: 'section-heading' }, 'Свои домены и исключения'),
+      el(
+        'div',
+        { className: 'panel-header' },
+        el('h3', { className: 'section-heading' }, 'Свои домены и исключения'),
+        starterIds.length > 0 &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-link',
+              disabled: !hasFolder || isBusy(),
+              onClick: () => {
+                let next = state.listsInclude;
+                for (const id of starterIds) {
+                  const found = includePresetsAll.find((p) => p.id === id);
+                  if (found) next = appendMissingDomainsText(next, found.domains);
+                }
+                state.listsInclude = next;
+                state.listsStatus = null;
+                showToast('Добавлен базовый набор сервисов для РФ — нажмите «Сохранить списки»');
+                render();
+              },
+            },
+            'Выбрать базовый набор РФ'
+          )
+      ),
       el(
         'p',
         { className: 'section-desc' },
-        'Пресеты в один клик и ручное редактирование lists/list-general-user.txt и lists/list-exclude-user.txt'
+        '25+ пресетов заблокированных сервисов для list-general-user.txt и исключения для РФ-сайтов в list-exclude-user.txt'
       ),
       el(
         'div',
@@ -1904,6 +1965,27 @@
           'div',
           null,
           el('label', { className: 'field-label' }, 'Добавить в обход (list-general-user.txt)'),
+          presetCategories.length > 0 &&
+            el(
+              'div',
+              { className: 'preset-cat-tabs' },
+              presetCategories.map((cat) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `domain-chip tactile${
+                      state.presetCategory === cat.id ? ' active' : ''
+                    }`,
+                    onClick: () => {
+                      state.presetCategory = cat.id;
+                      render();
+                    },
+                  },
+                  cat.label
+                )
+              )
+            ),
           includePresets.length > 0 &&
             el(
               'div',
@@ -2018,6 +2100,195 @@
       )
     );
 
+    const dnsSt = state.dnsStatus || {};
+    const dnsList = Array.isArray(state.dnsPresets) ? state.dnsPresets : [];
+    const activeDnsPreset = dnsList.find((p) => p.id === dnsSt.activePresetId);
+    const dnsBadgeText = !dnsSt.supported
+      ? 'Windows'
+      : dnsSt.activePresetId === 'custom' && Array.isArray(dnsSt.activeServers) && dnsSt.activeServers.length > 0
+      ? dnsSt.activeServers.join(', ')
+      : activeDnsPreset
+      ? activeDnsPreset.label.split('(')[0].trim()
+      : 'Авто (DHCP)';
+
+    const dnsAdaptersSummary =
+      Array.isArray(dnsSt.adapters) && dnsSt.adapters.length > 0
+        ? `Адаптеры: ${dnsSt.adapters.map((a) => a.name).join(', ')}`
+        : dnsSt.supported
+        ? 'Активные Ethernet / Wi-Fi адаптеры не обнаружены'
+        : 'Настройка системного DNS доступна только в Windows';
+
+    const handleProbeDns = async () => {
+      if (state.dnsBusy || typeof api.probeDns !== 'function') return;
+      state.dnsBusy = true;
+      render();
+      try {
+        state.dnsProbe = await api.probeDns();
+      } finally {
+        state.dnsBusy = false;
+        render();
+      }
+    };
+
+    const handleApplyDns = async (presetId, customServers = []) => {
+      if (state.dnsBusy || typeof api.applyDns !== 'function') return;
+      state.dnsBusy = true;
+      render();
+      try {
+        const res = await api.applyDns({ presetId, customServers });
+        if (res && res.ok) {
+          if (res.status) state.dnsStatus = res.status;
+          showToast(
+            res.servers && res.servers.length > 0
+              ? `DNS изменён на ${res.servers.join(', ')}`
+              : 'DNS сброшен на Авто (DHCP)'
+          );
+        } else if (res && res.error) {
+          state.error = res.error;
+          showToast(res.error, 'warn');
+        }
+      } finally {
+        state.dnsBusy = false;
+        render();
+      }
+    };
+
+    const dnsCard = el(
+      'section',
+      { className: 'card' },
+      el(
+        'div',
+        { className: 'panel-header' },
+        el('h3', { className: 'section-heading' }, 'DNS для нейросетей и геоблоков (Xbox DNS / Comss)'),
+        el(
+          'span',
+          {
+            className: `badge ${
+              dnsSt.activePresetId === 'xbox-dns' || dnsSt.activePresetId === 'comss-dns'
+                ? 'badge-mint'
+                : 'badge-info'
+            }`,
+          },
+          dnsBadgeText
+        )
+      ),
+      el(
+        'p',
+        { className: 'section-desc' },
+        'Xbox DNS (176.99.11.77 / 80.78.247.254) и Comss.one DNS открывают ChatGPT, Claude, Gemini, Copilot, Notion и Xbox/PS без VPN. Применяется только к Ethernet / Wi-Fi (VPN-адаптеры не затрагиваются).'
+      ),
+      el(
+        'div',
+        { className: 'field-row' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary tactile',
+            disabled: state.dnsBusy,
+            onClick: () => void handleProbeDns(),
+          },
+          state.dnsBusy ? 'Проверка…' : 'Проверить пинг DNS'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
+            disabled: state.dnsBusy || !dnsSt.supported,
+            onClick: () => void handleApplyDns('auto'),
+          },
+          'Сбросить на Авто (DHCP)'
+        )
+      ),
+      el('p', { className: 'hint' }, dnsAdaptersSummary),
+      dnsList.length > 0 &&
+        el(
+          'div',
+          { className: 'dns-list' },
+          dnsList.map((preset) => {
+            const isCurrent = Boolean(dnsSt.supported && dnsSt.activePresetId === preset.id);
+            const probeRes = state.dnsProbe?.results?.[preset.id] || null;
+            return el(
+              'div',
+              { className: `dns-row${isCurrent ? ' is-current' : ''}` },
+              el(
+                'div',
+                { className: 'release-main' },
+                el(
+                  'div',
+                  { className: 'release-head' },
+                  el('span', { className: 'release-title' }, preset.label),
+                  preset.badge && el('span', { className: 'badge badge-info' }, preset.badge),
+                  probeRes &&
+                    el(
+                      'span',
+                      { className: `badge ${probeRes.ok ? 'badge-mint' : 'badge-warn'}` },
+                      probeRes.ok ? `${probeRes.latencyMs} мс` : probeRes.error || 'Не отвечает'
+                    )
+                ),
+                el(
+                  'div',
+                  { className: 'dns-ips' },
+                  preset.servers.length > 0 ? preset.servers.join(' · ') : 'Авто от роутера / провайдера'
+                ),
+                el('div', { className: 'release-desc' }, preset.description)
+              ),
+              isCurrent
+                ? el('span', { className: 'badge badge-mint' }, 'Активен')
+                : el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-secondary tactile',
+                      disabled: state.dnsBusy || !dnsSt.supported,
+                      onClick: () => void handleApplyDns(preset.id),
+                    },
+                    'Применить'
+                  )
+            );
+          })
+        ),
+      el(
+        'div',
+        { className: 'field-row', style: { marginTop: '14px' } },
+        el('input', {
+          type: 'text',
+          className: 'input',
+          value: state.dnsCustomPrimary,
+          placeholder: 'Основной DNS (например 176.99.11.77)',
+          disabled: state.dnsBusy || !dnsSt.supported,
+          onInput: (e) => {
+            state.dnsCustomPrimary = e.target.value;
+          },
+        }),
+        el('input', {
+          type: 'text',
+          className: 'input',
+          value: state.dnsCustomSecondary,
+          placeholder: 'Резервный DNS (необязательно)',
+          disabled: state.dnsBusy || !dnsSt.supported,
+          onInput: (e) => {
+            state.dnsCustomSecondary = e.target.value;
+          },
+        }),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
+            disabled: state.dnsBusy || !dnsSt.supported || !state.dnsCustomPrimary.trim(),
+            onClick: () =>
+              void handleApplyDns('custom', [
+                state.dnsCustomPrimary.trim(),
+                state.dnsCustomSecondary.trim(),
+              ]),
+          },
+          'Применить свой DNS'
+        )
+      )
+    );
+
     return el(
       'div',
       { className: 'stack' },
@@ -2034,7 +2305,8 @@
       ),
       gameCard,
       manualCard,
-      listsCard
+      listsCard,
+      dnsCard
     );
   }
 
@@ -3674,6 +3946,54 @@
     });
 
     cmds.push({
+      id: 'dns-xbox',
+      title: 'Включить Xbox DNS (176.99.11.77 · ChatGPT / Claude / Gemini)',
+      sub: 'Системный DNS',
+      run: async () => {
+        const res = await api.applyDns({ presetId: 'xbox-dns' });
+        showToast(res?.ok ? 'Включён Xbox DNS' : res?.error || 'Не удалось сменить DNS', res?.ok ? 'ok' : 'warn');
+      },
+    });
+
+    cmds.push({
+      id: 'dns-comss',
+      title: 'Включить Comss.one DNS (резерв для нейросетей)',
+      sub: 'Системный DNS',
+      run: async () => {
+        const res = await api.applyDns({ presetId: 'comss-dns' });
+        showToast(res?.ok ? 'Включён Comss.one DNS' : res?.error || 'Не удалось сменить DNS', res?.ok ? 'ok' : 'warn');
+      },
+    });
+
+    cmds.push({
+      id: 'dns-auto',
+      title: 'Сбросить системный DNS на Авто (DHCP)',
+      sub: 'Системный DNS',
+      run: async () => {
+        const res = await api.applyDns({ presetId: 'auto' });
+        showToast(res?.ok ? 'DNS сброшен на Авто (DHCP)' : res?.error || 'Не удалось сбросить DNS', res?.ok ? 'ok' : 'warn');
+      },
+    });
+
+    cmds.push({
+      id: 'dns-probe',
+      title: 'Проверить пинг DNS-серверов (Xbox DNS, Comss, Cloudflare)',
+      sub: 'Профили',
+      run: async () => {
+        if (state.compactMode) await toggleCompactMode(false);
+        setPage('profiles');
+        state.dnsBusy = true;
+        render();
+        try {
+          state.dnsProbe = await api.probeDns();
+        } finally {
+          state.dnsBusy = false;
+          render();
+        }
+      },
+    });
+
+    cmds.push({
       id: 'ytimg-fix',
       title: 'Доп. проверка YouTube: превью (i.ytimg.com)',
       sub: 'Discussion #19465',
@@ -4125,6 +4445,9 @@
     } else if (ev.type === 'conflicts' && ev.conflicts) {
       state.conflicts = ev.conflicts;
       updateConflictBanner();
+    } else if (ev.type === 'dns' && ev.dnsStatus) {
+      state.dnsStatus = ev.dnsStatus;
+      if (state.page === 'profiles' && !state.compactMode) render();
     } else if (ev.type === 'config' && ev.config) {
       Object.assign(state, ev.config);
       render();
@@ -4137,6 +4460,8 @@
     state.appVersion = info.appVersion || state.appVersion;
     state.version = info.version || '2.0.0';
     state.domainPresets = info.domainPresets || state.domainPresets;
+    state.dnsPresets = Array.isArray(info.dnsPresets) ? info.dnsPresets : [];
+    state.dnsStatus = info.dnsStatus || state.dnsStatus;
     state.defaultStrategies = info.defaultStrategies || state.defaultStrategies;
     state.strategies = info.strategies || state.strategies;
     state.releases = Array.isArray(info.releases) ? info.releases : [];

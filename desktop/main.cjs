@@ -55,7 +55,18 @@ const { getDefaultInstallDir, runInstallPipeline } = require('./installer-backen
 const { isSameLocalFileUrl } = require('./url-guard.cjs');
 const { createNetworkWatcher } = require('./net-watch.cjs');
 const { checkAppUpdate, downloadAppUpdate } = require('./app-updater.cjs');
-const { INCLUDE_DOMAIN_PRESETS, EXCLUDE_DOMAIN_PRESETS } = require('./domain-presets.cjs');
+const {
+  DOMAIN_PRESET_CATEGORIES,
+  INCLUDE_DOMAIN_PRESETS,
+  EXCLUDE_DOMAIN_PRESETS,
+  STARTER_RF_PRESET_IDS,
+} = require('./domain-presets.cjs');
+const {
+  DNS_PRESETS,
+  probeAllDnsPresets,
+  getSystemDnsStatus,
+  applySystemDns,
+} = require('./dns-presets.cjs');
 
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
 const INSTALLER_INDEX = path.join(__dirname, 'installer', 'installer.html');
@@ -128,6 +139,7 @@ let tray = null;
 let store = null;
 let isElevated = false;
 let autostartStatus = { supported: false, enabled: false };
+let lastDnsStatus = { supported: false, adapters: [], activePresetId: 'auto', activeServers: [] };
 let hotkeyRegistered = false;
 let forceQuit = false;
 let isQuitting = false;
@@ -409,6 +421,28 @@ function updateTray() {
     {
       label: 'Профиль',
       submenu: profileMenu,
+    },
+    {
+      label: 'DNS (Нейросети)',
+      submenu: DNS_PRESETS.map((preset) => ({
+        label: preset.label,
+        type: 'radio',
+        checked: lastDnsStatus?.activePresetId === preset.id,
+        enabled: process.platform === 'win32',
+        click: async () => {
+          const res = await applySystemDns({ presetId: preset.id });
+          if (res && res.ok && res.status) {
+            lastDnsStatus = res.status;
+            sendToRenderer({ type: 'dns', dnsStatus: lastDnsStatus });
+            updateTray();
+            notify('Wakizashi · DNS', `Применён: ${preset.label}`);
+          } else if (res && res.error) {
+            notify('Wakizashi · Ошибка DNS', res.error);
+            showMainWindow();
+            sendToRenderer({ type: 'error', message: res.error });
+          }
+        },
+      })),
     },
     { type: 'separator' },
     {
@@ -727,9 +761,13 @@ function registerIpc() {
       defaultStrategies: STRATEGIES,
       profiles: PROFILES,
       domainPresets: {
+        categories: DOMAIN_PRESET_CATEGORIES,
         include: INCLUDE_DOMAIN_PRESETS,
         exclude: EXCLUDE_DOMAIN_PRESETS,
+        starterIds: STARTER_RF_PRESET_IDS,
       },
+      dnsPresets: DNS_PRESETS,
+      dnsStatus: lastDnsStatus,
       releases: listInstalledReleases(app.getPath('userData')),
       ytimgHostsStatus: getYtimgHostsStatus(),
       config,
@@ -1048,6 +1086,37 @@ function registerIpc() {
     } catch (err) {
       return { ok: false, error: err ? err.message : String(err) };
     }
+  });
+
+  handleSecure('zapret:getDnsStatus', async () => {
+    lastDnsStatus = await getSystemDnsStatus();
+    updateTray();
+    return lastDnsStatus;
+  });
+
+  handleSecure('zapret:probeDns', async () => {
+    return probeAllDnsPresets();
+  });
+
+  handleSecure('zapret:applyDns', async (_event, payload) => {
+    const res = await applySystemDns({
+      presetId: payload?.presetId || 'xbox-dns',
+      customServers: payload?.customServers,
+    });
+    if (res && res.ok && res.status) {
+      lastDnsStatus = res.status;
+      sendToRenderer({ type: 'dns', dnsStatus: lastDnsStatus });
+      sendToRenderer({
+        type: 'log',
+        message:
+          res.servers && res.servers.length > 0
+            ? `Системный DNS изменён на ${res.servers.join(', ')}`
+            : 'Системный DNS сброшен на Авто (DHCP)',
+        time: new Date().toISOString(),
+      });
+      updateTray();
+    }
+    return res;
   });
 
   handleSecure('zapret:start', async (_event, opts) => {
@@ -1500,6 +1569,7 @@ app.whenReady().then(async () => {
   const cfg = store.load();
   isElevated = await checkElevated();
   autostartStatus = await getAutostartStatus();
+  lastDnsStatus = await getSystemDnsStatus().catch(() => lastDnsStatus);
   if (autostartStatus.supported && cfg.autoStart !== autostartStatus.enabled) {
     store.save({ autoStart: autostartStatus.enabled });
   }

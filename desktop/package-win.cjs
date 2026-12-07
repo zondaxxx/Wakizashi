@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -49,6 +50,39 @@ async function ensureMakensis(rootDir) {
   return { binPath, nsisDir };
 }
 
+function findCachedElectronZipDir(electronVersion) {
+  if (!electronVersion) return null;
+  const cleanVer = String(electronVersion).trim().replace(/^[\^~]/, '');
+  const zipFile = `electron-v${cleanVer}-win32-x64.zip`;
+  const roots = [
+    process.env.ELECTRON_CACHE,
+    process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Caches', 'electron') : null,
+    process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'electron', 'Cache')
+      : null,
+    path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'electron'),
+  ].filter(Boolean);
+
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    if (fs.existsSync(path.join(root, zipFile))) return root;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const subDir = path.join(root, entry.name);
+      if (fs.existsSync(path.join(subDir, zipFile))) {
+        return subDir;
+      }
+    }
+  }
+  return null;
+}
+
 async function main() {
   const { packager } = await import('@electron/packager');
 
@@ -85,6 +119,9 @@ async function main() {
   if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
   if (fs.existsSync(setupPath)) fs.unlinkSync(setupPath);
 
+  const electronVersion = pkg.devDependencies && pkg.devDependencies.electron;
+  const electronZipDir = findCachedElectronZipDir(electronVersion);
+
   const appPaths = await packager({
     dir: rootDir,
     out: distDir,
@@ -97,6 +134,7 @@ async function main() {
     prune: true,
     icon: iconPath,
     appVersion: pkg.version,
+    ...(electronZipDir ? { electronZipDir } : {}),
     win32metadata: {
       CompanyName: 'Wakizashi',
       FileDescription: 'Wakizashi — оболочка для Flowseal Zapret',
