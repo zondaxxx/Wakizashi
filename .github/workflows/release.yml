@@ -25,11 +25,16 @@ jobs:
       - name: Check if release assets already exist
         id: check
         run: |
-          if gh release view "$env:TAG_NAME" --json assets --jq '.assets | length' 2>$null | Select-String -Pattern '^[1-9]' -Quiet; then
-            echo "skip=true" >> $env:GITHUB_OUTPUT
-          else
-            echo "skip=false" >> $env:GITHUB_OUTPUT
-          fi
+          $count = 0
+          try {
+            $raw = gh release view "$env:TAG_NAME" --json assets --jq '.assets | length' 2>$null
+            if ($raw) { $count = [int]$raw }
+          } catch { $count = 0 }
+          if ($count -gt 0) {
+            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
         shell: pwsh
       - uses: actions/setup-node@v4
         if: steps.check.outputs.skip != 'true'
