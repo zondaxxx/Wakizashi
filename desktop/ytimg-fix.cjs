@@ -193,16 +193,20 @@ async function probeYtimgIps({
     for (const ip of extraIps) addIp(ip);
   }
   if (typeof resolve4Impl === 'function') {
+    let dnsTimer = null;
     try {
-      const dnsIps = await Promise.race([
-        resolve4Impl('i.ytimg.com'),
-        new Promise((resolve) => setTimeout(() => resolve([]), 1500)),
-      ]);
+      const dnsPromise = Promise.resolve(resolve4Impl('i.ytimg.com')).catch(() => []);
+      const timeoutPromise = new Promise((resolve) => {
+        dnsTimer = setTimeout(() => resolve([]), 1500);
+      });
+      const dnsIps = await Promise.race([dnsPromise, timeoutPromise]);
       if (Array.isArray(dnsIps)) {
         for (const ip of dnsIps) addIp(ip);
       }
     } catch {
       // Ignore DNS errors; static candidate list still works
+    } finally {
+      if (dnsTimer) clearTimeout(dnsTimer);
     }
   }
 

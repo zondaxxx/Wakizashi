@@ -220,7 +220,11 @@ function parseProxyRegistry(enableStdout, serverStdout) {
 function execAsync(execFileImpl, cmd, args, timeout = 4000) {
   return new Promise((resolve) => {
     try {
-      execFileImpl(cmd, args, { windowsHide: true, timeout }, (err, stdout, stderr) => {
+      execFileImpl(
+        cmd,
+        args,
+        { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout, stderr) => {
         resolve({
           ok: !err,
           stdout: String(stdout || ''),

@@ -559,7 +559,19 @@
       for (const [k, v] of Object.entries(attrs)) {
         if (v === null || v === undefined || v === false) continue;
         if (k === 'className') node.className = v;
-        else if (k === 'dataset') {
+        else if (k === 'style') {
+          if (typeof v === 'object' && v !== null) {
+            Object.assign(node.style, v);
+          } else if (typeof v === 'string') {
+            for (const decl of v.split(';')) {
+              const colonIdx = decl.indexOf(':');
+              if (colonIdx === -1) continue;
+              const prop = decl.slice(0, colonIdx).trim();
+              const val = decl.slice(colonIdx + 1).trim();
+              if (prop) node.style.setProperty(prop, val);
+            }
+          }
+        } else if (k === 'dataset') {
           for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
         } else if (k.startsWith('on') && typeof v === 'function') {
           node.addEventListener(k.slice(2).toLowerCase(), v);
@@ -1075,7 +1087,7 @@
                   {
                     type: 'button',
                     className: 'btn btn-primary tactile',
-                    style: 'flex:1',
+                    style: { flex: '1' },
                     onClick: () => requestAction({ type: 'launch', strategy: targetStrategy }),
                   },
                   'Запустить'
@@ -1095,7 +1107,7 @@
                 {
                   type: 'button',
                   className: `btn ${running ? 'btn-stop' : 'btn-secondary'} tactile`,
-                  style: 'flex:1',
+                  style: { flex: '1' },
                   disabled: state.status === 'stopping',
                   onClick: stopAction,
                 },
@@ -1250,7 +1262,7 @@
                 {
                   className: 'telemetry-chip',
                   id: 'telemetry-cpu-wrap',
-                  style: state.metrics.cpuPercent !== null ? '' : 'display:none',
+                  style: { display: state.metrics.cpuPercent !== null ? '' : 'none' },
                 },
                 'CPU: ',
                 el(
@@ -1264,7 +1276,7 @@
                 {
                   className: 'badge badge-warn',
                   id: 'telemetry-restarts',
-                  style: state.restarts > 0 ? '' : 'display:none',
+                  style: { display: state.restarts > 0 ? '' : 'none' },
                 },
                 `Перезапусков: ${state.restarts}`
               )
@@ -1396,7 +1408,7 @@
           el(
             'div',
             { className: 'progress-track' },
-            el('div', { className: 'progress-fill', style: `width:${Math.min(100, pct)}%` })
+            el('div', { className: 'progress-fill', style: { width: `${Math.min(100, pct)}%` } })
           ),
           el(
             'div',
@@ -2200,7 +2212,7 @@
             'article',
             {
               className: `card diag-card${isWinner ? ' is-winner' : ''}`,
-              style: `animation-delay:${Math.min(idx, 10) * 40}ms`,
+              style: { animationDelay: `${Math.min(idx, 10) * 40}ms` },
             },
             el(
               'div',
@@ -2233,7 +2245,7 @@
                     { className: 'bar-track' },
                     el('div', {
                       className: `bar-fill${ok ? '' : ' warn'}`,
-                      style: `width:${widthPct}%`,
+                      style: { width: `${widthPct}%` },
                     })
                   ),
                   el('span', { className: `target-stat ${ok ? 'ok' : 'warn'}` }, statLabel)
@@ -2325,7 +2337,7 @@
                   { className: 'progress-track' },
                   el('div', {
                     className: 'progress-fill',
-                    style: `width:${dl.percent ?? 100}%`,
+                    style: { width: `${dl.percent ?? 100}%` },
                   })
                 ),
                 el(
@@ -2577,7 +2589,7 @@
       state.canElevate &&
         el(
           'div',
-          { className: 'field-row', style: 'margin-top: 14px;' },
+          { className: 'field-row', style: { marginTop: '14px' } },
           el(
             'span',
             { className: `status-pill ${state.isElevated ? 'ok' : 'warn'}` },
@@ -2706,7 +2718,7 @@
       ),
       el(
         'div',
-        { className: 'field-row', style: 'margin-top: 6px;' },
+        { className: 'field-row', style: { marginTop: '6px' } },
         el(
           'select',
           {
@@ -2977,7 +2989,7 @@
         { className: 'card' },
         el(
           'div',
-          { className: 'field-row', style: 'margin-bottom: 14px;' },
+          { className: 'field-row', style: { marginBottom: '14px' } },
           el(
             'button',
             {
@@ -3729,5 +3741,8 @@
     }
   }
 
-  bootstrap();
+  bootstrap().catch((err) => {
+    state.error = err ? err.message : String(err);
+    render();
+  });
 })();

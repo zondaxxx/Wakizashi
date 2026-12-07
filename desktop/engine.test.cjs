@@ -651,7 +651,7 @@ test('autostart invokes schtasks on win32 and rejects non-win32', async () => {
 
   const q = await getAutostartStatus({ platform: 'win32', execFileImpl: fakeExec });
   assert.deepEqual(q, { supported: true, enabled: true });
-  assert.equal(calls[0].cmd, 'schtasks.exe');
+  assert.equal(calls[0].cmd.toLowerCase().endsWith('schtasks.exe'), true);
   assert.deepEqual(calls[0].args, ['/Query', '/TN', TASK_NAME]);
 
   const en = await setAutostart(true, {
@@ -1514,5 +1514,177 @@ test('seamless restartActive flushes DNS without stopped flash, and watchdog rec
     await engine.dispose();
   } finally {
     fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('crash recovery budget stays independent from VPN restarts and stop aborts crash sleep cleanly', async () => {
+  const bundleDir = createSyntheticBundleDir();
+  try {
+    let lastChild = null;
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 0,
+      restartSettleMs: 5,
+      contextFactory: () => {
+        const ctx = baseFactory();
+        const origStart = ctx.startProcess.bind(ctx);
+        ctx.startProcess = async (...args) => {
+          lastChild = await origStart(...args);
+          return lastChild;
+        };
+        return ctx;
+      },
+    });
+
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.start({
+      folder: bundleDir,
+      profile: 'all',
+      strategy: 'general.bat',
+      autoRestart: true,
+      netWatchdog: false,
+    });
+
+    // Three normal network-change restarts must NOT exhaust the crash-recovery circuit breaker
+    for (let i = 0; i < 3; i += 1) {
+      const res = await engine.restartActive({ reason: 'network-change', flushDns: false });
+      assert.deepEqual(res, { ok: true });
+    }
+    assert.equal(engine.getSnapshot().restarts, 3);
+
+    // Unexpected child crash should still trigger auto-restart (attempt 1/3)
+    const crashedPid = lastChild.pid;
+    lastChild.exitCode = 1;
+    lastChild.emit('exit', 1);
+
+    const deadline = Date.now() + 3000;
+    while (
+      Date.now() < deadline &&
+      (engine.getSnapshot().status !== 'active' || engine.getSnapshot().pid === crashedPid)
+    ) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    assert.equal(engine.getSnapshot().status, 'active');
+    assert.notEqual(engine.getSnapshot().pid, crashedPid);
+    const crashRestartEv = events.find((e) => e.type === 'restarting' && e.reason === 'crash');
+    assert.ok(crashRestartEv);
+    assert.equal(crashRestartEv.attempt, 1);
+
+    // Stopping during a second crash-recovery backoff must abort cleanly without duplicate stopped events
+    const prevStoppedCount = events.filter((e) => e.type === 'stopped').length;
+    lastChild.exitCode = 1;
+    lastChild.emit('exit', 1);
+    assert.equal(engine.getSnapshot().status, 'restarting');
+    await engine.stop();
+    assert.equal(engine.getSnapshot().status, 'off');
+    assert.equal(events.filter((e) => e.type === 'stopped').length, prevStoppedCount + 1);
+
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
+
+test('downloadFlowsealRelease preserves existing valid bundle if staged zip fails bundle validation', async () => {
+  if (process.platform === 'win32') return;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-staged-'));
+  try {
+    const destDir = path.join(tmpDir, 'flowseal-2.0.0');
+    const validBundle = createSyntheticBundleDir(['general (ALT).bat']);
+    try {
+      fs.cpSync(validBundle, destDir, { recursive: true });
+    } finally {
+      fs.rmSync(validBundle, { recursive: true, force: true });
+    }
+    fs.writeFileSync(path.join(destDir, 'marker-keep.txt'), 'keep');
+
+    const badStageSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-invalid-src-'));
+    try {
+      fs.writeFileSync(path.join(badStageSrc, 'readme.txt'), 'not a valid flowseal release');
+      const badZip = path.join(tmpDir, 'bad-bundle.zip');
+      execFileSync('zip', ['-r', '-q', badZip, '.'], { cwd: badStageSrc });
+      const zipBytes = fs.readFileSync(badZip);
+      const actualHash = crypto.createHash('sha256').update(zipBytes).digest('hex');
+
+      const fetchStub = async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([['content-length', String(zipBytes.length)]]),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(zipBytes);
+            controller.close();
+          },
+        }),
+      });
+
+      await assert.rejects(
+        () =>
+          downloadFlowsealRelease({
+            destDir,
+            fetchImpl: fetchStub,
+            expectedSha256: actualHash,
+          }),
+        /service\.bat|Flowseal|Не найден/i
+      );
+
+      assert.equal(fs.existsSync(path.join(destDir, 'service.bat')), true);
+      assert.equal(fs.readFileSync(path.join(destDir, 'marker-keep.txt'), 'utf8'), 'keep');
+      const leftoverStaging = fs
+        .readdirSync(tmpDir)
+        .filter((name) => name.includes('.staging-') || name.includes('.bak-'));
+      assert.deepEqual(leftoverStaging, []);
+    } finally {
+      fs.rmSync(badStageSrc, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('checkFlowsealLatest aborts stalled requests after timeoutMs', async () => {
+  const slowFetch = (_url, { signal }) =>
+    new Promise((_resolve, reject) => {
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true }
+        );
+      }
+    });
+
+  await assert.rejects(
+    () => checkFlowsealLatest({ fetchImpl: slowFetch, timeoutMs: 30 }),
+    /Истекло время ожидания ответа GitHub/
+  );
+});
+
+test('store save writes atomically without leaving leftover temp files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-store-atomic-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const store = createStore(cfgPath, {});
+    store.load();
+    store.save({ profile: 'video', autoRestart: true, netWatchdog: true });
+    store.save({ manual: 'general (ALT).bat', accent: 'matcha' });
+
+    const files = fs.readdirSync(tmpDir);
+    assert.deepEqual(files, ['config.json']);
+    const reloaded = createStore(cfgPath, {}).load();
+    assert.equal(reloaded.profile, 'video');
+    assert.equal(reloaded.manual, 'general (ALT).bat');
+    assert.equal(reloaded.accent, 'matcha');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

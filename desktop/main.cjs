@@ -72,6 +72,22 @@ function appendCrashLog(filename, line) {
   }
 }
 
+process.on('uncaughtException', (err) => {
+  const targetLog = IS_INSTALLER_MODE ? 'wakizashi-installer.log' : 'wakizashi-app.log';
+  appendCrashLog(
+    targetLog,
+    `uncaughtException: ${err && err.stack ? err.stack : String(err)}`
+  );
+});
+
+process.on('unhandledRejection', (reason) => {
+  const targetLog = IS_INSTALLER_MODE ? 'wakizashi-installer.log' : 'wakizashi-app.log';
+  appendCrashLog(
+    targetLog,
+    `unhandledRejection: ${reason && reason.stack ? reason.stack : String(reason)}`
+  );
+});
+
 if (IS_INSTALLER_MODE) {
   try {
     app.setPath('sessionData', path.join(os.tmpdir(), `wakizashi-setup-session-${process.pid}`));
@@ -110,6 +126,8 @@ let forceQuit = false;
 let isQuitting = false;
 let downloadAbort = null;
 let boundsTimer = null;
+let resumeTimer = null;
+let lastResumeRestartTs = 0;
 let installerFallbackActive = false;
 let netWatcher = null;
 
@@ -194,6 +212,9 @@ function showMainWindow() {
 
 async function toggleEngineFromShortcut() {
   const snap = engine.getSnapshot();
+  if (snap.status === 'stopping') {
+    return;
+  }
   if (snap.status !== 'off') {
     await engine.stop();
     notify('Wakizashi', 'Обход остановлен');
@@ -209,6 +230,7 @@ async function toggleEngineFromShortcut() {
       strategy: strat,
       youtubeWsMode: cfg.youtubeWsMode,
       autoRestart: cfg.autoRestart,
+      netWatchdog: cfg.netWatchdog,
     });
     notify('Wakizashi', `Активна стратегия ${strat}`);
   } catch (err) {
@@ -1278,6 +1300,13 @@ app.whenReady().then(async () => {
   setupTray();
   syncGlobalShortcut();
 
+  powerMonitor.on('suspend', () => {
+    if (resumeTimer) {
+      clearTimeout(resumeTimer);
+      resumeTimer = null;
+    }
+  });
+
   powerMonitor.on('resume', () => {
     sendToRenderer({
       type: 'log',
@@ -1287,8 +1316,12 @@ app.whenReady().then(async () => {
     const snap = engine.getSnapshot();
     const cur = store ? store.get() : null;
     if (snap.status === 'active' && cur && (cur.autoRestart || cur.netWatchdog)) {
-      setTimeout(() => {
+      if (resumeTimer) clearTimeout(resumeTimer);
+      lastResumeRestartTs = Date.now();
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
         if (engine.getSnapshot().status === 'active') {
+          lastResumeRestartTs = Date.now();
           void engine.restartActive({ reason: 'resume', flushDns: true }).catch(() => {});
         }
       }, 2500);
@@ -1310,6 +1343,9 @@ app.whenReady().then(async () => {
           sendToRenderer({ type: 'conflicts', conflicts });
         } catch {
           // ignore conflict refresh failures
+        }
+        if (Date.now() - lastResumeRestartTs < 10_000) {
+          return;
         }
         const snap = engine.getSnapshot();
         const cur = store ? store.get() : null;
@@ -1360,6 +1396,14 @@ app.on('before-quit', (event) => {
   if (isQuitting) return;
   event.preventDefault();
   isQuitting = true;
+  if (boundsTimer) {
+    clearTimeout(boundsTimer);
+    boundsTimer = null;
+  }
+  if (resumeTimer) {
+    clearTimeout(resumeTimer);
+    resumeTimer = null;
+  }
   if (downloadAbort) {
     downloadAbort.abort();
   }
@@ -1375,8 +1419,7 @@ app.on('before-quit', (event) => {
     }
     tray = null;
   }
-  engine
-    .dispose()
+  Promise.race([engine.dispose(), new Promise((resolve) => setTimeout(resolve, 4500))])
     .catch(() => {})
     .finally(() => {
       app.quit();

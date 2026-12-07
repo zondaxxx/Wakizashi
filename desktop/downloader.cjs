@@ -56,11 +56,19 @@ function getReleaseSpec(version = VERSION) {
   return found;
 }
 
-function extractZip(zipPath, destDir, platform) {
+function extractZip(zipPath, destDir, platform, env = process.env) {
   return new Promise((resolve, reject) => {
     if (platform === 'win32') {
+      const sysRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+      const powershellPath = path.win32.join(
+        sysRoot,
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe'
+      );
       execFile(
-        'powershell.exe',
+        powershellPath,
         [
           '-NoProfile',
           '-NonInteractive',
@@ -71,7 +79,7 @@ function extractZip(zipPath, destDir, platform) {
           windowsHide: true,
           timeout: 120000,
           env: {
-            ...process.env,
+            ...env,
             ZAPRET_ZIP: zipPath,
             ZAPRET_DEST: destDir,
           },
@@ -120,6 +128,7 @@ async function downloadFlowsealRelease({
   destDir,
   fetchImpl = global.fetch,
   platform = process.platform,
+  env = process.env,
   expectedSha256,
   onProgress,
   signal,
@@ -190,10 +199,41 @@ async function downloadFlowsealRelease({
       throw new Error('Контрольная сумма SHA-256 архива не совпала. Установка прервана.');
     }
 
+    const parentDir = path.dirname(destDir);
+    fs.mkdirSync(parentDir, { recursive: true });
+    const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const stagingDir = `${destDir}.staging-${suffix}`;
+    const backupDir = `${destDir}.bak-${suffix}`;
+
     report({ stage: 'extracting', received, total: received, percent: 100 });
-    fs.rmSync(destDir, { recursive: true, force: true });
-    fs.mkdirSync(destDir, { recursive: true });
-    await extractZip(tmpZip, destDir, platform);
+    fs.mkdirSync(stagingDir, { recursive: true });
+    try {
+      await extractZip(tmpZip, stagingDir, platform, env);
+      const resolvedStaging = resolveExtractedRoot(stagingDir);
+      openBundle(resolvedStaging);
+
+      const hadExisting = fs.existsSync(destDir);
+      if (hadExisting) {
+        fs.renameSync(destDir, backupDir);
+      }
+      try {
+        fs.renameSync(stagingDir, destDir);
+      } catch (swapErr) {
+        if (hadExisting && fs.existsSync(backupDir) && !fs.existsSync(destDir)) {
+          try {
+            fs.renameSync(backupDir, destDir);
+          } catch {
+            // ignore rollback error
+          }
+        }
+        throw swapErr;
+      }
+      if (hadExisting && fs.existsSync(backupDir)) {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
 
     const resolvedRoot = resolveExtractedRoot(destDir);
     const bundle = openBundle(resolvedRoot);
@@ -242,34 +282,60 @@ function listInstalledReleases(baseDir) {
   });
 }
 
-async function checkFlowsealLatest({ fetchImpl = global.fetch, signal } = {}) {
+async function checkFlowsealLatest({ fetchImpl = global.fetch, signal, timeoutMs = 15000 } = {}) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('HTTP-клиент недоступен в этой среде.');
   }
-  const response = await fetchImpl(LATEST_API_URL, {
-    headers: {
-      'User-Agent': 'Wakizashi',
-      Accept: 'application/vnd.github+json',
-    },
-    signal,
-  });
-  if (!response.ok) {
-    throw new Error(`Ошибка проверки GitHub (HTTP ${response.status}).`);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   }
-  const data = await response.json();
-  const latestTag = String(data.tag_name || '').trim();
-  const normalized = latestTag.replace(/^v/i, '');
-  const isUpToDate = normalized === VERSION;
-  return {
-    supportedVersion: VERSION,
-    latestTag: latestTag || VERSION,
-    publishedAt: data.published_at || '',
-    htmlUrl: data.html_url || '',
-    isUpToDate,
-    note: isUpToDate
-      ? `Установлена актуальная поддерживаемая ветка Flowseal ${VERSION}.`
-      : `Доступен релиз ${latestTag}. Встроенный парсер проверен для ${VERSION}; обновление может требовать проверки совместимости.`,
-  };
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    const response = await fetchImpl(LATEST_API_URL, {
+      headers: {
+        'User-Agent': 'Wakizashi',
+        Accept: 'application/vnd.github+json',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Ошибка проверки GitHub (HTTP ${response.status}).`);
+    }
+    const data = await response.json();
+    const latestTag = String(data.tag_name || '').trim();
+    const normalized = latestTag.replace(/^v/i, '');
+    const isUpToDate = normalized === VERSION;
+    return {
+      supportedVersion: VERSION,
+      latestTag: latestTag || VERSION,
+      publishedAt: data.published_at || '',
+      htmlUrl: data.html_url || '',
+      isUpToDate,
+      note: isUpToDate
+        ? `Установлена актуальная поддерживаемая ветка Flowseal ${VERSION}.`
+        : `Доступен релиз ${latestTag}. Встроенный парсер проверен для ${VERSION}; обновление может требовать проверки совместимости.`,
+    };
+  } catch (err) {
+    if (controller.signal.aborted && (!signal || !signal.aborted)) {
+      throw new Error('Истекло время ожидания ответа GitHub.');
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 module.exports = {

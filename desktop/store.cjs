@@ -228,9 +228,28 @@ function createStore(filePath, env = process.env) {
     current = sanitizeConfig(merged, '');
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmpPath, filePath);
+    const serialized = `${JSON.stringify(current, null, 2)}\n`;
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      try {
+        fs.renameSync(tmpPath, filePath);
+      } catch (err) {
+        if (err && (err.code === 'EPERM' || err.code === 'EBUSY')) {
+          fs.writeFileSync(filePath, serialized, 'utf8');
+        } else {
+          throw err;
+        }
+      }
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
     return cloneConfig(current);
   }
 

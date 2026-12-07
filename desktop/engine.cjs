@@ -26,7 +26,7 @@ const {
   createEngine,
 } = (() => {
   const net = require('node:net');
-  const { spawn } = require('node:child_process');
+  const { spawn, execFile } = require('node:child_process');
   const { EventEmitter } = require('node:events');
 
   const VERSION = '2.0.0';
@@ -1025,12 +1025,14 @@ const {
     let trials = [];
     let recommended = null;
     let restarts = 0;
+    let crashRestarts = 0;
     let lastMetrics = null;
     const logs = [];
 
     let currentAbort = null;
     let currentTask = null;
     let ownedChild = null;
+    let watchedChild = null;
     let childExitListener = null;
     let telemetryTimer = null;
     let telemetryInFlight = false;
@@ -1100,68 +1102,78 @@ const {
     }
 
     function attachRealWatcher(real, bundle, child, strategy, setup, signal) {
-      if (childExitListener && ownedChild) {
-        ownedChild.removeListener('exit', childExitListener);
+      if (childExitListener && watchedChild) {
+        watchedChild.removeListener('exit', childExitListener);
       }
-      childExitListener = async (code) => {
-        if (status !== 'active' || (signal && signal.aborted)) return;
+      watchedChild = child;
+      childExitListener = (code) => {
+        if (status !== 'active' || (signal && signal.aborted) || restartPromise) return;
         ownedChild = null;
+        watchedChild = null;
         stopTelemetry();
         stopWatchdog();
 
         if (setup.autoRestart) {
           if (Date.now() - lastLaunchTs > 60_000) {
-            restarts = 0;
+            crashRestarts = 0;
           }
-          if (restarts < 3) {
+          if (crashRestarts < 3) {
+            crashRestarts += 1;
             restarts += 1;
             status = 'restarting';
             activePid = null;
             pushLog(
-              `${bundle.executable} завершился (${code ?? 'unknown'}). Автоперезапуск (${restarts}/3)…`
+              `${bundle.executable} завершился (${code ?? 'unknown'}). Автоперезапуск (${crashRestarts}/3)…`
             );
-            emitEvent({ type: 'restarting', attempt: restarts, max: 3, reason: 'crash' });
-            try {
-              await sleep(1500, signal);
-              const nextChild = await real.startProcess(bundle, setup, strategy, signal);
-              lastLaunchTs = Date.now();
-              status = 'active';
-              activePid = nextChild.pid || 0;
-              activeExecutable = bundle.executable;
-              startedAt = Date.now();
-              attachRealWatcher(real, bundle, nextChild, strategy, setup, signal);
-              startTelemetry(real, activePid, signal);
-              startWatchdog(real, setup, signal);
-              pushLog(`${bundle.executable} перезапущен · PID ${activePid}`);
-              emitEvent({
-                type: 'active',
-                pid: activePid,
-                strategy,
-                executable: bundle.executable,
-                profile: setup.profile,
-                startedAt,
-                restarts,
-                reason: 'crash',
-              });
-            } catch (err) {
-              await killOwnedChild();
-              status = 'off';
-              activePid = null;
-              activeExecutable = null;
-              startedAt = null;
-              currentAbort = null;
-              activeBundle = null;
-              activeRealCtx = null;
-              activeSetup = null;
-              if (err && err.isCancelled) {
-                pushLog('Остановлено');
-                emitEvent({ type: 'stopped' });
-              } else {
-                const msg = err ? err.message : String(err);
-                pushLog(msg);
-                emitEvent({ type: 'error', message: msg });
+            emitEvent({ type: 'restarting', attempt: crashRestarts, max: 3, reason: 'crash' });
+            restartPromise = (async () => {
+              try {
+                await sleep(1500, signal);
+                checkCancel(signal);
+                const nextChild = await real.startProcess(bundle, setup, strategy, signal);
+                lastLaunchTs = Date.now();
+                status = 'active';
+                activePid = nextChild.pid || 0;
+                activeExecutable = bundle.executable;
+                startedAt = Date.now();
+                attachRealWatcher(real, bundle, nextChild, strategy, setup, signal);
+                startTelemetry(real, activePid, signal);
+                startWatchdog(real, setup, signal);
+                pushLog(`${bundle.executable} перезапущен · PID ${activePid}`);
+                emitEvent({
+                  type: 'active',
+                  pid: activePid,
+                  strategy,
+                  executable: bundle.executable,
+                  profile: setup.profile,
+                  startedAt,
+                  restarts,
+                  reason: 'crash',
+                });
+              } catch (err) {
+                await killOwnedChild();
+                if (status !== 'stopping') {
+                  status = 'off';
+                  activePid = null;
+                  activeExecutable = null;
+                  startedAt = null;
+                  currentAbort = null;
+                  activeBundle = null;
+                  activeRealCtx = null;
+                  activeSetup = null;
+                  if (err && err.isCancelled) {
+                    pushLog('Остановлено');
+                    emitEvent({ type: 'stopped' });
+                  } else {
+                    const msg = err ? err.message : String(err);
+                    pushLog(msg);
+                    emitEvent({ type: 'error', message: msg });
+                  }
+                }
+              } finally {
+                restartPromise = null;
               }
-            }
+            })();
             return;
           }
         }
@@ -1316,6 +1328,9 @@ const {
 
       void sample();
       telemetryTimer = setInterval(sample, metricsIntervalMs);
+      if (typeof telemetryTimer.unref === 'function') {
+        telemetryTimer.unref();
+      }
     }
 
     async function killOwnedChild() {
@@ -1323,14 +1338,29 @@ const {
       ownedChild = null;
       if (!child) return;
       if (childExitListener) {
+        if (watchedChild) {
+          watchedChild.removeListener('exit', childExitListener);
+        }
         child.removeListener('exit', childExitListener);
         childExitListener = null;
       }
+      watchedChild = null;
       if (child.exitCode !== null || child.signalCode !== null) {
         return;
       }
+      const pid = child.pid;
       await new Promise((resolve) => {
+        let taskkillTimer = null;
+        const cleanupTimers = () => {
+          clearTimeout(timeout);
+          if (taskkillTimer) {
+            clearTimeout(taskkillTimer);
+            taskkillTimer = null;
+          }
+        };
+
         const timeout = setTimeout(() => {
+          cleanupTimers();
           try {
             child.kill('SIGKILL');
           } catch {
@@ -1339,15 +1369,32 @@ const {
           resolve();
         }, 2500);
 
+        if (platform === 'win32' && pid > 0) {
+          taskkillTimer = setTimeout(() => {
+            try {
+              const sysRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+              const taskkillPath = path.join(sysRoot, 'System32', 'taskkill.exe');
+              execFile(
+                taskkillPath,
+                ['/PID', String(pid), '/T', '/F'],
+                { windowsHide: true, timeout: 2000 },
+                () => {}
+              );
+            } catch {
+              // ignore taskkill fallback errors
+            }
+          }, 1000);
+        }
+
         child.once('exit', () => {
-          clearTimeout(timeout);
+          cleanupTimers();
           resolve();
         });
 
         try {
           child.kill();
         } catch {
-          clearTimeout(timeout);
+          cleanupTimers();
           resolve();
         }
       });
@@ -1610,6 +1657,7 @@ const {
       activeExecutable = null;
       progress = null;
       restarts = 0;
+      crashRestarts = 0;
       lastMetrics = null;
       watchdogTick = 0;
       watchdogRecoveries = 0;
@@ -1914,13 +1962,17 @@ const {
             activeSetup = null;
           }
           if (err && err.isCancelled) {
-            pushLog('Остановлено');
-            emitEvent({ type: 'stopped' });
+            if (status !== 'stopping') {
+              pushLog('Остановлено');
+              emitEvent({ type: 'stopped' });
+            }
             return { ok: false, cancelled: true };
           }
           const msg = err ? err.message : String(err);
-          pushLog(msg);
-          emitEvent({ type: 'error', message: msg });
+          if (status !== 'stopping') {
+            pushLog(msg);
+            emitEvent({ type: 'error', message: msg });
+          }
           return { ok: false, error: msg };
         } finally {
           restartPromise = null;
