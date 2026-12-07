@@ -7,7 +7,7 @@
 # Wakizashi (`脇差`)
 
 **Эстетичная десктопная оболочка с кастомным Sakura-установщиком для [`Flowseal/zapret-discord-youtube`](https://github.com/Flowseal/zapret-discord-youtube)**  
-Поддержка **Discord · YouTube · YouTube Previews (`i.ytimg.com`) · Игр** на базе `winws2.exe` и классического `winws.exe`
+Поддержка **Discord · YouTube · Игр** на базе `winws2.exe` и классического `winws.exe`
 
 <p>
   <a href="https://github.com/zondaxxx/Wakizashi/releases/latest">
@@ -44,7 +44,7 @@
 
 | Вариант | Что внутри | Кому подойдёт | Ссылка |
 |---|---|---|---|
-| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.1.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.1.exe) |
+| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.3.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.3.exe) |
 | **Портативная сборка (ZIP)** | Распакованное приложение без инсталлятора, встроенный запрос прав UAC | Переносной запуск / ручная установка | [**Скачать `Wakizashi-win32-x64.zip`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-win32-x64.zip) |
 | **Контрольные суммы** | Хэши релизных файлов | Проверка целостности сборок | [**`SHA256SUMS.txt`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/SHA256SUMS.txt) |
 
@@ -85,8 +85,8 @@
 - **Параллельная установка и быстрое переключение** версий во вкладке «Настройки» — пакеты загружаются прямо с официального GitHub Flowseal и проверяются по **SHA-256**.
 - **Никаких `.bat`-консолей на экране** и никакого «деморежима»: приложение компилирует точные аргументы для `winws2.exe` / `winws.exe` и управляет процессом напрямую.
 
-### 2. Фикс превью YouTube и настройка `GooglevideoWS`
-- **Починка обложек и превью YouTube (`i.ytimg.com`)** по мотивам [Flowseal Discussion #19465](https://github.com/Flowseal/zapret-discord-youtube/discussions/19465): автоматический скан CDN IP-адресов через `curl.exe --resolve` с выбором самого быстрого адреса и обратимой записью блока `# >>> Wakizashi YouTube Previews >>>` в системный `hosts` (+ `ipconfig /flushdns`).
+### 2. Доп. проверка превью YouTube и настройка `GooglevideoWS`
+- **Дополнительная проверка и починка обложек YouTube (`i.ytimg.com`)** по мотивам [Flowseal Discussion #19465](https://github.com/Flowseal/zapret-discord-youtube/discussions/19465): входит в YouTube-проверку как доп. сигнал (не блокирует выбор стратегии при рабочем видео/сайте), сканирует CDN IP-адреса через `curl.exe --resolve` и позволяет обратимо прописать рабочий IP в `hosts` (+ `ipconfig /flushdns`).
 - **Переключатель режима `GooglevideoWS`** для видеопотоков YouTube (`ws-disorder`, `ws-disorder2`, `ws-fake`, `disabled`).
 
 ### 3. Tunnel Guard — защита от конфликтующих туннелей и DPI
@@ -97,7 +97,7 @@
 
 ### 4. Автоподбор, диагностика и управление
 - **Три режима проверки:** **Быстрый** (4 базовые стратегии), **Полный** (все найденные `general*.bat` из папки Flowseal) и проверка **одной выбранной стратегии**.
-- **Двойная верификация целей:** проверяет `YouTube · HTTPS`, `YouTube · Превью (i.ytimg.com)`, `Discord · HTTPS` и (при указании сервера) игровой порт. При равной стабильности выбирает вариант с минимальной задержкой.
+- **Двойная верификация целей:** проверяет `YouTube · HTTPS` (плюс доп. проверку превью `i.ytimg.com`), `Discord · HTTPS` и (при указании сервера) игровой порт. При равной стабильности выбирает вариант с минимальной задержкой.
 - **Палитра команд `Ctrl+K`**, быстрая смена вкладок `Alt+1`–`Alt+5`, компактный мини-виджет `380×500`, сворачивание в трей, глобальная горячая клавиша (`Ctrl+Shift+Z`), автоперезапуск при падении `winws`/`winws2`, выход из сна и **тихий автозапуск без окна UAC** через Планировщик заданий Windows.
 - **Пользовательские списки:** встроенный редактор `lists/list-general-user.txt` и `lists/list-exclude-user.txt`, экспорт/импорт конфигурации (`JSON`) и обезличенный диагностический отчёт.
 

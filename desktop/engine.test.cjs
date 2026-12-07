@@ -994,10 +994,51 @@ test('v2 youtubeWsMode expands GooglevideoWS for video/all and skips for disable
   }
 });
 
-test('labelsFor includes YouTube Previews and multi-release listInstalledReleases scans v1+v2', () => {
-  assert.deepEqual(labelsFor('all', null), ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS']);
-  assert.deepEqual(labelsFor('video', null), ['YouTube · HTTPS', 'YouTube · Превью']);
+test('labelsFor treats YouTube preview as auxiliary and listInstalledReleases scans v1+v2', async () => {
+  assert.deepEqual(labelsFor('all', null), ['YouTube · HTTPS', 'Discord · HTTPS']);
+  assert.deepEqual(labelsFor('video', null), ['YouTube · HTTPS']);
   assert.equal(RELEASE_CATALOG.length, 3);
+
+  const bundleDir = createSyntheticBundleDir(['general (ALT).bat']);
+  try {
+    let curStrat = '';
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 0,
+      contextFactory: () => {
+        const ctx = baseFactory();
+        const origStart = ctx.startProcess.bind(ctx);
+        ctx.startProcess = async (b, setup, strat, sig) => {
+          curStrat = strat;
+          return origStart(b, setup, strat, sig);
+        };
+        ctx.probe = async (_setup, label) => {
+          if (label === 'YouTube · Превью') return null;
+          return curStrat === 'general (ALT).bat' ? 25 : null;
+        };
+        return ctx;
+      },
+    });
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.autotest({ folder: bundleDir, profile: 'video', onlyStrategy: 'general (ALT).bat' });
+    const done = events.find((e) => e.type === 'done');
+    assert.equal(done.recommended, 'general (ALT).bat');
+    const trialEv = events.find((e) => e.type === 'trial' && e.trial.strategy === 'general (ALT).bat');
+    assert.equal(trialEv.trial.checks.length, 1);
+    assert.equal(trialEv.trial.checks[0].label, 'YouTube · HTTPS');
+    assert.deepEqual(trialEv.trial.checks[0].extra, {
+      label: 'Превью (i.ytimg.com)',
+      ok: false,
+      latencyMs: null,
+    });
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-releases-'));
   try {

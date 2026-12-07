@@ -8,7 +8,12 @@ const { scanConflicts } = require('./conflicts.cjs');
 
 const ENDPOINTS = Object.freeze([
   { id: 'youtube', label: 'youtube.com', url: 'https://www.youtube.com/' },
-  { id: 'ytimg', label: 'i.ytimg.com (превью)', url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg' },
+  {
+    id: 'ytimg',
+    label: 'i.ytimg.com (доп. проверка YouTube)',
+    url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg',
+    auxiliary: true,
+  },
   { id: 'googlevideo', label: 'googlevideo.com', url: 'https://redirector.googlevideo.com/' },
   { id: 'discord', label: 'discord.com', url: 'https://discord.com/' },
   { id: 'gateway', label: 'gateway.discord.gg', url: 'https://gateway.discord.gg/' },
@@ -239,12 +244,13 @@ async function runHealthCheck({
         const passed = res.ok && code >= 200 && code < 500;
         return {
           label: ep.label,
+          auxiliary: Boolean(ep.auxiliary),
           passed,
           detail: passed ? `${ep.label} (HTTP ${code}, ${ms} мс)` : `${ep.label} (недоступен)`,
         };
       })
     );
-    const allOk = epResults.every((r) => r.passed);
+    const allOk = epResults.filter((r) => !r.auxiliary).every((r) => r.passed);
     items.push({
       id: 'endpoints',
       title: 'Доступность сервисов',

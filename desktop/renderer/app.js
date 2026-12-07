@@ -802,11 +802,11 @@
     const hasGame = Boolean(state.game.trim());
     if (state.profile === 'all') {
       return hasGame
-        ? ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS', 'Игра · TCP']
-        : ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS'];
+        ? ['YouTube · HTTPS', 'Discord · HTTPS', 'Игра · TCP']
+        : ['YouTube · HTTPS', 'Discord · HTTPS'];
     }
     if (state.profile === 'games') return ['Игра · TCP'];
-    if (state.profile === 'video') return ['YouTube · HTTPS', 'YouTube · Превью'];
+    if (state.profile === 'video') return ['YouTube · HTTPS'];
     return ['Discord · HTTPS'];
   }
 
@@ -1378,7 +1378,9 @@
         if (check.passes === 2) {
           dotClass += ' ok';
           statClass += ' ok';
-          statText = check.latencyMs !== null ? `${check.latencyMs} мс` : 'стабильно';
+          const baseStat = check.latencyMs !== null ? `${check.latencyMs} мс` : 'стабильно';
+          statText =
+            check.extra && !check.extra.ok ? `${baseStat} · без превью` : baseStat;
         } else {
           dotClass += ' warn';
           statClass += ' warn';
@@ -2062,7 +2064,7 @@
       el(
         'div',
         { className: 'panel-header' },
-        el('h3', { className: 'section-heading' }, 'Фикс превью YouTube (i.ytimg.com)'),
+        el('h3', { className: 'section-heading' }, 'Доп. проверка YouTube · превью (i.ytimg.com)'),
         el(
           'span',
           { className: `badge ${hs.active ? 'badge-mint' : 'badge-info'}` },
@@ -2238,17 +2240,31 @@
                 }`;
                 return el(
                   'div',
-                  { className: 'diag-check-row' },
-                  el('span', { className: 'target-name' }, c.label),
+                  { className: 'diag-check-group' },
                   el(
                     'div',
-                    { className: 'bar-track' },
-                    el('div', {
-                      className: `bar-fill${ok ? '' : ' warn'}`,
-                      style: { width: `${widthPct}%` },
-                    })
+                    { className: 'diag-check-row' },
+                    el('span', { className: 'target-name' }, c.label),
+                    el(
+                      'div',
+                      { className: 'bar-track' },
+                      el('div', {
+                        className: `bar-fill${ok ? '' : ' warn'}`,
+                        style: { width: `${widthPct}%` },
+                      })
+                    ),
+                    el('span', { className: `target-stat ${ok ? 'ok' : 'warn'}` }, statLabel)
                   ),
-                  el('span', { className: `target-stat ${ok ? 'ok' : 'warn'}` }, statLabel)
+                  c.extra &&
+                    el(
+                      'div',
+                      { className: `diag-subcheck ${c.extra.ok ? 'ok' : 'warn'}` },
+                      `Доп. проверка YouTube (${c.extra.label}): ${
+                        c.extra.ok
+                          ? `OK · ${c.extra.latencyMs} мс`
+                          : 'недоступно (hosts-фикс выше)'
+                      }`
+                    )
                 );
               })
             )
@@ -3259,7 +3275,7 @@
 
     cmds.push({
       id: 'ytimg-fix',
-      title: 'Фикс превью YouTube (проверить IP i.ytimg.com)',
+      title: 'Доп. проверка YouTube: превью (i.ytimg.com)',
       sub: 'Discussion #19465',
       run: async () => {
         if (state.compactMode) await toggleCompactMode(false);

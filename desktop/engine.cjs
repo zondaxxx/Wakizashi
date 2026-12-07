@@ -803,11 +803,11 @@ const {
   function labelsFor(profile, game) {
     if (profile === 'all') {
       return game
-        ? ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS', 'Игра · TCP']
-        : ['YouTube · HTTPS', 'YouTube · Превью', 'Discord · HTTPS'];
+        ? ['YouTube · HTTPS', 'Discord · HTTPS', 'Игра · TCP']
+        : ['YouTube · HTTPS', 'Discord · HTTPS'];
     }
     if (profile === 'games') return ['Игра · TCP'];
-    if (profile === 'video') return ['YouTube · HTTPS', 'YouTube · Превью'];
+    if (profile === 'video') return ['YouTube · HTTPS'];
     if (profile === 'chat') return ['Discord · HTTPS'];
     return [];
   }
@@ -1614,11 +1614,30 @@ const {
               elapsed += measured;
             }
           }
-          checks.push({
+          let extra = null;
+          if (label === 'YouTube · HTTPS') {
+            let previewMs = null;
+            try {
+              previewMs = await real.probe(setup, 'YouTube · Превью', signal);
+            } catch (err) {
+              if (err && err.isCancelled) throw err;
+              previewMs = null;
+            }
+            extra = {
+              label: 'Превью (i.ytimg.com)',
+              ok: previewMs !== null,
+              latencyMs: previewMs,
+            };
+          }
+          const checkObj = {
             label,
             passes,
             latencyMs: passes > 0 ? Math.floor(elapsed / passes) : null,
-          });
+          };
+          if (extra) {
+            checkObj.extra = extra;
+          }
+          checks.push(checkObj);
         }
         checkCancel(signal);
         if (child && (child.exitCode !== null || child.signalCode !== null)) {

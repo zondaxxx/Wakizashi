@@ -2065,6 +2065,12 @@ body[data-status='active'] .status-card::after {
   gap: 9px;
 }
 
+.diag-check-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .diag-check-row {
   display: grid;
   grid-template-columns: 150px 1fr 110px;
@@ -2072,10 +2078,24 @@ body[data-status='active'] .status-card::after {
   gap: 12px;
 }
 
+.diag-subcheck {
+  padding-left: 162px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.diag-subcheck.warn {
+  color: var(--warn, #e3a756);
+}
+
 @media (max-width: 720px) {
   .diag-check-row {
     grid-template-columns: 1fr;
     gap: 5px;
+  }
+
+  .diag-subcheck {
+    padding-left: 0;
   }
 }
 
