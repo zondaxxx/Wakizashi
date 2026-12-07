@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('zapretApi', {
   saveUserLists: (payload) => ipcRenderer.invoke('zapret:saveUserLists', payload),
   start: (opts) => ipcRenderer.invoke('zapret:start', opts),
   autotest: (opts) => ipcRenderer.invoke('zapret:autotest', opts),
+  restart: () => ipcRenderer.invoke('zapret:restart'),
   stop: () => ipcRenderer.invoke('zapret:stop'),
   windowAction: (action) => ipcRenderer.invoke('zapret:window', action),
   onEvent: (callback) => {

@@ -44,7 +44,7 @@
 
 | Вариант | Что внутри | Кому подойдёт | Ссылка |
 |---|---|---|---|
-| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.0.exe) |
+| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.0.1.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.1.exe) |
 | **Портативная сборка (ZIP)** | Распакованное приложение без инсталлятора, встроенный запрос прав UAC | Переносной запуск / ручная установка | [**Скачать `Wakizashi-win32-x64.zip`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-win32-x64.zip) |
 | **Контрольные суммы** | Хэши релизных файлов | Проверка целостности сборок | [**`SHA256SUMS.txt`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/SHA256SUMS.txt) |
 
@@ -120,7 +120,7 @@
 
 ## Быстрый старт
 
-1. Скачайте [**`Wakizashi-Setup-1.0.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.0.exe) и запустите установщик.
+1. Скачайте [**`Wakizashi-Setup-1.0.1.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.0.1.exe) и запустите установщик.
 2. Отметьте нужные пакеты стратегий (по умолчанию выбран актуальный **Flowseal `2.0.0`**; при желании сразу добавьте **`1.10.4`** или **`1.9.9d`**).
 3. Нажмите **«Установить Wakizashi»** — инсталлятор скопирует файлы, скачает и проверит стратегии по SHA-256, создаст ярлыки с правами администратора и при желании настроит автозапуск.
 4. Запустите **Wakizashi**, при первом запуске откройте **Автоподбор** или выберите стратегию вручную.
@@ -146,7 +146,7 @@ npm test
 npm start
 ```
 
-Сборка релиза для Windows x64 (`Wakizashi-Setup-1.0.0.exe`, `Wakizashi-win32-x64.zip`, `SHA256SUMS.txt`):
+Сборка релиза для Windows x64 (`Wakizashi-Setup-1.0.1.exe`, `Wakizashi-win32-x64.zip`, `SHA256SUMS.txt`):
 
 ```sh
 npm run build:win

@@ -65,6 +65,7 @@ const {
   scanConflicts,
 } = require('./conflicts.cjs');
 const { isSameLocalFileUrl } = require('./url-guard.cjs');
+const { computeNetworkFingerprint, createNetworkWatcher } = require('./net-watch.cjs');
 
 const FIXTURE_SCRIPT = [
   '@echo off',
@@ -550,12 +551,15 @@ test('store persists, sanitizes, and falls back to FLOWSEAL_DIR', () => {
     const initial = store.load();
     assert.equal(initial.folder, '/tmp/flowseal');
     assert.equal(initial.profile, DEFAULT_CONFIG.profile);
+    assert.equal(initial.autoRestart, true);
+    assert.equal(initial.netWatchdog, true);
 
     store.save({
       profile: 'games',
       autotestMode: 'full',
       minimizeToTray: false,
-      autoRestart: true,
+      autoRestart: false,
+      netWatchdog: false,
       gamePresets: [{ id: '1', name: 'CS2', addr: '192.0.2.10:27015' }],
     });
 
@@ -564,7 +568,8 @@ test('store persists, sanitizes, and falls back to FLOWSEAL_DIR', () => {
     assert.equal(reloaded.profile, 'games');
     assert.equal(reloaded.autotestMode, 'full');
     assert.equal(reloaded.minimizeToTray, false);
-    assert.equal(reloaded.autoRestart, true);
+    assert.equal(reloaded.autoRestart, false);
+    assert.equal(reloaded.netWatchdog, false);
     assert.deepEqual(reloaded.gamePresets, [{ id: '1', name: 'CS2', addr: '192.0.2.10:27015' }]);
 
     // Corrupt values fall back safely
@@ -572,6 +577,8 @@ test('store persists, sanitizes, and falls back to FLOWSEAL_DIR', () => {
     const sanitized = store2.load();
     assert.equal(sanitized.profile, 'all');
     assert.equal(sanitized.autotestMode, 'fast');
+    assert.equal(sanitized.autoRestart, true);
+    assert.equal(sanitized.netWatchdog, true);
 
     // Extended settings persist, migrate legacy accents, and sanitize invalid values
     store2.save({
@@ -1389,4 +1396,123 @@ test('isSameLocalFileUrl handles Windows casing, Cyrillic encoding, query/hash, 
   assert.equal(isSameLocalFileUrl('javascript:alert(1)', winExpected, { platform: 'win32', resolveRealpath: false }), false);
   assert.equal(isSameLocalFileUrl('not a url', winExpected, { platform: 'win32', resolveRealpath: false }), false);
   assert.equal(isSameLocalFileUrl('', winExpected, { platform: 'win32', resolveRealpath: false }), false);
+});
+
+test('computeNetworkFingerprint and createNetworkWatcher debounce VPN adapter changes', async () => {
+  let ifaces = {
+    Ethernet: [{ family: 'IPv4', address: '192.168.1.10', netmask: '255.255.255.0', internal: false }],
+    Loopback: [{ family: 'IPv4', address: '127.0.0.1', netmask: '255.0.0.0', internal: true }],
+  };
+  const fp1 = computeNetworkFingerprint(ifaces);
+  assert.equal(fp1.keys.length, 1);
+
+  const changes = [];
+  const watcher = createNetworkWatcher({
+    pollIntervalMs: 15,
+    debounceMs: 45,
+    getInterfaces: () => ifaces,
+    onChange: (ev) => changes.push(ev),
+  });
+
+  watcher.start();
+  try {
+    // Rapid two-step VPN connect flap should collapse into 1 debounced callback
+    ifaces = {
+      ...ifaces,
+      Happ: [{ family: 'IPv4', address: '10.8.0.1', netmask: '255.255.255.255', internal: false }],
+    };
+    await new Promise((r) => setTimeout(r, 25));
+    ifaces = {
+      ...ifaces,
+      Happ: [{ family: 'IPv4', address: '10.8.0.2', netmask: '255.255.255.0', internal: false }],
+    };
+    await new Promise((r) => setTimeout(r, 95));
+
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].added.some((k) => k.startsWith('Happ|')), true);
+
+    // VPN disconnect should trigger a new debounced callback after settle
+    delete ifaces.Happ;
+    await new Promise((r) => setTimeout(r, 95));
+    assert.equal(changes.length, 2);
+    assert.equal(changes[1].removed.some((k) => k.startsWith('Happ|')), true);
+  } finally {
+    watcher.stop();
+  }
+});
+
+test('seamless restartActive flushes DNS without stopped flash, and watchdog recovers stalls with cap', async () => {
+  const bundleDir = createSyntheticBundleDir();
+  try {
+    let flushCalls = 0;
+    let allowTraffic = true;
+    let transientFailNext = false;
+    let probeCalls = 0;
+
+    const baseFactory = makeFakeRealContext({ delayMs: 2 });
+    const engine = createEngine({
+      platform: 'win32',
+      metricsIntervalMs: 0,
+      watchdogIntervalMs: 35,
+      watchdogConfirmDelayMs: 12,
+      watchdogCooldownMs: 25,
+      restartSettleMs: 10,
+      contextFactory: () => {
+        const ctx = baseFactory();
+        ctx.flushDns = async () => {
+          flushCalls += 1;
+        };
+        ctx.probe = async () => {
+          probeCalls += 1;
+          if (transientFailNext) {
+            transientFailNext = false;
+            return null;
+          }
+          return allowTraffic ? 24 : null;
+        };
+        return ctx;
+      },
+    });
+
+    const events = [];
+    engine.on('event', (ev) => events.push(ev));
+
+    await engine.start({
+      folder: bundleDir,
+      profile: 'all',
+      strategy: 'general.bat',
+      autoRestart: true,
+      netWatchdog: true,
+    });
+    assert.equal(engine.getSnapshot().status, 'active');
+
+    // Manual/network seamless restart should emit restarting -> active with NO stopped event
+    const r = await engine.restartActive({ reason: 'network-change', flushDns: true });
+    assert.deepEqual(r, { ok: true });
+    assert.equal(flushCalls >= 1, true);
+    assert.equal(engine.getSnapshot().restarts, 1);
+    assert.equal(events.some((e) => e.type === 'stopped'), false);
+    assert.equal(events.some((e) => e.type === 'restarting' && e.reason === 'network-change'), true);
+
+    // Single transient probe failure must NOT restart (2-step confirm catches jitter)
+    transientFailNext = true;
+    await new Promise((r) => setTimeout(r, 85));
+    assert.equal(engine.getSnapshot().restarts, 1);
+
+    // Force persistent stall -> watchdog recovers up to 3 times max and flushes DNS
+    const flushesBefore = flushCalls;
+    allowTraffic = false;
+    await new Promise((r) => setTimeout(r, 450));
+
+    assert.equal(probeCalls >= 4, true);
+    assert.equal(flushCalls > flushesBefore, true);
+    const wdRestarts = events.filter((e) => e.type === 'restarting' && e.reason === 'watchdog').length;
+    assert.equal(wdRestarts >= 1 && wdRestarts <= 3, true);
+
+    // Turning netWatchdog off while active must not throw
+    engine.setRuntimeOptions({ netWatchdog: false, autoRestart: false });
+    await engine.dispose();
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
 });

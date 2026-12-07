@@ -48,6 +48,7 @@ const {
 } = require('./ytimg-fix.cjs');
 const { getDefaultInstallDir, runInstallPipeline } = require('./installer-backend.cjs');
 const { isSameLocalFileUrl } = require('./url-guard.cjs');
+const { createNetworkWatcher } = require('./net-watch.cjs');
 
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
 const INSTALLER_INDEX = path.join(__dirname, 'installer', 'installer.html');
@@ -110,6 +111,7 @@ let isQuitting = false;
 let downloadAbort = null;
 let boundsTimer = null;
 let installerFallbackActive = false;
+let netWatcher = null;
 
 app.on('child-process-gone', (_event, details) => {
   const targetLog = IS_INSTALLER_MODE ? 'wakizashi-installer.log' : 'wakizashi-app.log';
@@ -288,6 +290,7 @@ function updateTray() {
                 strategy: cfg.manual || STRATEGIES[0],
                 youtubeWsMode: cfg.youtubeWsMode,
                 autoRestart: cfg.autoRestart,
+                netWatchdog: cfg.netWatchdog,
               });
             } catch (err) {
               showMainWindow();
@@ -295,6 +298,16 @@ function updateTray() {
             }
           },
         },
+    ...(snap.status === 'active'
+      ? [
+          {
+            label: 'Переподключить обход (WinDivert + DNS)',
+            click: () => {
+              void engine.restartActive({ reason: 'manual', flushDns: true }).catch(() => {});
+            },
+          },
+        ]
+      : []),
     {
       label: 'Профиль',
       submenu: profileMenu,
@@ -357,7 +370,17 @@ engine.on('event', (ev) => {
         : 'Подходящая рекомендация не найдена'
     );
   } else if (ev && ev.type === 'restarting') {
-    notify('Wakizashi', `winws2 завершился — автоперезапуск (${ev.attempt}/${ev.max})`);
+    const reasonText =
+      ev.reason === 'network-change'
+        ? 'Смена сети / VPN — переподключение обхода'
+        : ev.reason === 'watchdog'
+        ? 'Обход перестал отвечать — переподключение'
+        : ev.reason === 'resume'
+        ? 'Выход из сна — переподключение обхода'
+        : ev.reason === 'manual'
+        ? 'Переподключение обхода'
+        : `${ev.executable || 'winws'} завершился — автоперезапуск (${ev.attempt}/${ev.max})`;
+    notify('Wakizashi', reasonText);
   } else if (ev && ev.type === 'error') {
     notify('Wakizashi · Ошибка', ev.message);
   }
@@ -605,6 +628,10 @@ function registerIpc() {
     ) {
       syncGlobalShortcut();
     }
+    engine.setRuntimeOptions({
+      autoRestart: next.autoRestart,
+      netWatchdog: next.netWatchdog,
+    });
     updateTray();
     return { ...next, hotkeyRegistered };
   });
@@ -897,7 +924,12 @@ function registerIpc() {
   });
 
   handleSecure('zapret:start', async (_event, opts) => {
-    const task = engine.start(opts);
+    const cfg = store ? store.get() : {};
+    const task = engine.start({
+      ...(opts || {}),
+      autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : cfg.autoRestart,
+      netWatchdog: typeof opts?.netWatchdog === 'boolean' ? opts.netWatchdog : cfg.netWatchdog,
+    });
     return Promise.race([
       task.then(
         () => ({ ok: true }),
@@ -905,6 +937,10 @@ function registerIpc() {
       ),
       new Promise((resolve) => queueMicrotask(() => resolve({ ok: true }))),
     ]);
+  });
+
+  handleSecure('zapret:restart', async () => {
+    return engine.restartActive({ reason: 'manual', flushDns: true });
   });
 
   handleSecure('zapret:autotest', async (_event, opts) => {
@@ -1250,14 +1286,40 @@ app.whenReady().then(async () => {
     });
     const snap = engine.getSnapshot();
     const cur = store ? store.get() : null;
-    if (snap.status === 'active' && cur && cur.autoRestart) {
+    if (snap.status === 'active' && cur && (cur.autoRestart || cur.netWatchdog)) {
       setTimeout(() => {
         if (engine.getSnapshot().status === 'active') {
-          void engine.restartActive().catch(() => {});
+          void engine.restartActive({ reason: 'resume', flushDns: true }).catch(() => {});
         }
       }, 2500);
     }
   });
+
+  if (!netWatcher) {
+    netWatcher = createNetworkWatcher({
+      pollIntervalMs: 3000,
+      debounceMs: 3500,
+      onChange: async () => {
+        sendToRenderer({
+          type: 'log',
+          message: 'Обнаружено изменение сетевых интерфейсов / VPN',
+          time: new Date().toISOString(),
+        });
+        try {
+          const conflicts = await scanConflicts({ ownPid: engine.getSnapshot().pid });
+          sendToRenderer({ type: 'conflicts', conflicts });
+        } catch {
+          // ignore conflict refresh failures
+        }
+        const snap = engine.getSnapshot();
+        const cur = store ? store.get() : null;
+        if (snap.status === 'active' && (!cur || cur.netWatchdog !== false)) {
+          void engine.restartActive({ reason: 'network-change', flushDns: true }).catch(() => {});
+        }
+      },
+    });
+    netWatcher.start();
+  }
 
   if (LAUNCHED_AT_LOGIN && cfg.autoConnectOnLaunch) {
     const canRealAuto = process.platform === 'win32' && cfg.folder && isElevated;
@@ -1270,6 +1332,7 @@ app.whenReady().then(async () => {
           strategy: cfg.manual || STRATEGIES[0],
           youtubeWsMode: cfg.youtubeWsMode,
           autoRestart: cfg.autoRestart,
+          netWatchdog: cfg.netWatchdog,
         })
         .catch(() => {});
     }
@@ -1299,6 +1362,10 @@ app.on('before-quit', (event) => {
   isQuitting = true;
   if (downloadAbort) {
     downloadAbort.abort();
+  }
+  if (netWatcher) {
+    netWatcher.stop();
+    netWatcher = null;
   }
   if (tray) {
     try {

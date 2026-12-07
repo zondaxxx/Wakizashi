@@ -1007,6 +1007,10 @@ const {
     platform = process.platform,
     env = process.env,
     metricsIntervalMs = 2000,
+    watchdogIntervalMs = 45_000,
+    watchdogConfirmDelayMs = 3000,
+    watchdogCooldownMs = 30_000,
+    restartSettleMs = 650,
     contextFactory = null,
   } = {}) {
     const emitter = new EventEmitter();
@@ -1030,6 +1034,18 @@ const {
     let childExitListener = null;
     let telemetryTimer = null;
     let telemetryInFlight = false;
+    let watchdogTimer = null;
+    let watchdogInFlight = false;
+    let watchdogTick = 0;
+    let watchdogRecoveries = 0;
+    let watchdogExhaustedLogged = false;
+    let lastRecoveryTs = 0;
+    let lastHealthOkAt = null;
+    let lastLaunchTs = 0;
+    let restartPromise = null;
+    let activeBundle = null;
+    let activeRealCtx = null;
+    let activeSetup = null;
     let lastStartOpts = null;
 
     function pushLog(message) {
@@ -1060,6 +1076,7 @@ const {
         trials: trials.slice(),
         recommended,
         restarts,
+        lastHealthOkAt,
         metrics: lastMetrics,
         logs: logs.slice(),
         platform,
@@ -1072,6 +1089,190 @@ const {
         telemetryTimer = null;
       }
       telemetryInFlight = false;
+    }
+
+    function stopWatchdog() {
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+      watchdogInFlight = false;
+    }
+
+    function attachRealWatcher(real, bundle, child, strategy, setup, signal) {
+      if (childExitListener && ownedChild) {
+        ownedChild.removeListener('exit', childExitListener);
+      }
+      childExitListener = async (code) => {
+        if (status !== 'active' || (signal && signal.aborted)) return;
+        ownedChild = null;
+        stopTelemetry();
+        stopWatchdog();
+
+        if (setup.autoRestart) {
+          if (Date.now() - lastLaunchTs > 60_000) {
+            restarts = 0;
+          }
+          if (restarts < 3) {
+            restarts += 1;
+            status = 'restarting';
+            activePid = null;
+            pushLog(
+              `${bundle.executable} завершился (${code ?? 'unknown'}). Автоперезапуск (${restarts}/3)…`
+            );
+            emitEvent({ type: 'restarting', attempt: restarts, max: 3, reason: 'crash' });
+            try {
+              await sleep(1500, signal);
+              const nextChild = await real.startProcess(bundle, setup, strategy, signal);
+              lastLaunchTs = Date.now();
+              status = 'active';
+              activePid = nextChild.pid || 0;
+              activeExecutable = bundle.executable;
+              startedAt = Date.now();
+              attachRealWatcher(real, bundle, nextChild, strategy, setup, signal);
+              startTelemetry(real, activePid, signal);
+              startWatchdog(real, setup, signal);
+              pushLog(`${bundle.executable} перезапущен · PID ${activePid}`);
+              emitEvent({
+                type: 'active',
+                pid: activePid,
+                strategy,
+                executable: bundle.executable,
+                profile: setup.profile,
+                startedAt,
+                restarts,
+                reason: 'crash',
+              });
+            } catch (err) {
+              await killOwnedChild();
+              status = 'off';
+              activePid = null;
+              activeExecutable = null;
+              startedAt = null;
+              currentAbort = null;
+              activeBundle = null;
+              activeRealCtx = null;
+              activeSetup = null;
+              if (err && err.isCancelled) {
+                pushLog('Остановлено');
+                emitEvent({ type: 'stopped' });
+              } else {
+                const msg = err ? err.message : String(err);
+                pushLog(msg);
+                emitEvent({ type: 'error', message: msg });
+              }
+            }
+            return;
+          }
+        }
+
+        status = 'off';
+        activePid = null;
+        activeExecutable = null;
+        startedAt = null;
+        currentAbort = null;
+        activeBundle = null;
+        activeRealCtx = null;
+        activeSetup = null;
+        const msg = `${bundle.executable} завершился (${code ?? 'unknown'}). Проверьте права администратора, драйвер WinDivert и файлы релиза.`;
+        pushLog(msg);
+        emitEvent({ type: 'error', message: msg });
+      };
+      child.once('exit', childExitListener);
+    }
+
+    function startWatchdog(realCtx, setup, signal) {
+      stopWatchdog();
+      if (!watchdogIntervalMs || watchdogIntervalMs <= 0 || !setup?.netWatchdog) return;
+
+      const check = async () => {
+        if (
+          status !== 'active' ||
+          !activeSetup?.netWatchdog ||
+          (signal && signal.aborted) ||
+          watchdogInFlight ||
+          restartPromise
+        ) {
+          return;
+        }
+        watchdogInFlight = true;
+        let shouldRecover = false;
+        try {
+          let label;
+          if (setup.profile === 'all') {
+            const cycle = ['YouTube · HTTPS', 'Discord · HTTPS'];
+            label = cycle[watchdogTick % cycle.length];
+            watchdogTick += 1;
+          } else {
+            label = labelsFor(setup.profile, setup.game)[0];
+          }
+          if (!label) return;
+
+          const first = await realCtx.probe(setup, label, signal);
+          if (first !== null) {
+            watchdogRecoveries = 0;
+            watchdogExhaustedLogged = false;
+            lastHealthOkAt = Date.now();
+            return;
+          }
+
+          if (watchdogConfirmDelayMs > 0) {
+            await sleep(watchdogConfirmDelayMs, signal);
+          }
+          if (
+            status !== 'active' ||
+            !activeSetup?.netWatchdog ||
+            (signal && signal.aborted) ||
+            restartPromise
+          ) {
+            return;
+          }
+
+          const second = await realCtx.probe(setup, label, signal);
+          if (second !== null) {
+            watchdogRecoveries = 0;
+            watchdogExhaustedLogged = false;
+            lastHealthOkAt = Date.now();
+            return;
+          }
+
+          if (Date.now() - lastRecoveryTs < watchdogCooldownMs) {
+            return;
+          }
+          if (watchdogRecoveries >= 3) {
+            if (!watchdogExhaustedLogged) {
+              watchdogExhaustedLogged = true;
+              pushLog(
+                'Обход не отвечает после 3 переподключений — проверьте сеть или активный VPN-туннель'
+              );
+            }
+            return;
+          }
+
+          watchdogRecoveries += 1;
+          lastRecoveryTs = Date.now();
+          shouldRecover = true;
+        } catch {
+          // Ignore transient probe/cancellation errors
+        } finally {
+          watchdogInFlight = false;
+        }
+
+        if (
+          shouldRecover &&
+          status === 'active' &&
+          activeSetup?.netWatchdog &&
+          !(signal && signal.aborted) &&
+          !restartPromise
+        ) {
+          void restartActive({ reason: 'watchdog', flushDns: true }).catch(() => {});
+        }
+      };
+
+      watchdogTimer = setInterval(check, watchdogIntervalMs);
+      if (typeof watchdogTimer.unref === 'function') {
+        watchdogTimer.unref();
+      }
     }
 
     function startTelemetry(realCtx, pid, signal) {
@@ -1166,10 +1367,14 @@ const {
       const sys32 = path.join(systemRoot, 'System32');
       const curlPath = path.join(sys32, 'curl.exe');
       const tasklistPath = path.join(sys32, 'tasklist.exe');
+      const ipconfigPath = path.join(sys32, 'ipconfig.exe');
 
       return {
         curlPath,
         tasklistPath,
+        async flushDns(signal) {
+          await runCommandWithTimeout(ipconfigPath, ['/flushdns'], 3500, signal).catch(() => {});
+        },
         async ensureIdle(signal) {
           const res = await runCommandWithTimeout(
             tasklistPath,
@@ -1325,7 +1530,8 @@ const {
         autotestMode: opts?.autotestMode === 'full' ? 'full' : 'fast',
         youtubeWsMode:
           typeof opts?.youtubeWsMode === 'string' ? opts.youtubeWsMode : 'ws-disorder',
-        autoRestart: Boolean(opts?.autoRestart),
+        autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : true,
+        netWatchdog: opts?.netWatchdog !== false,
       };
     }
 
@@ -1405,94 +1611,27 @@ const {
       progress = null;
       restarts = 0;
       lastMetrics = null;
+      watchdogTick = 0;
+      watchdogRecoveries = 0;
+      watchdogExhaustedLogged = false;
+      lastRecoveryTs = 0;
+      lastHealthOkAt = null;
+      activeBundle = null;
+      activeRealCtx = null;
+      activeSetup = setup;
 
       const taskPromise = (async () => {
-        let lastLaunchTs = 0;
-
-        const attachRealWatcher = (real, bundle, child) => {
-          childExitListener = async (code) => {
-            if (status !== 'active' || controller.signal.aborted) return;
-            ownedChild = null;
-            stopTelemetry();
-
-            if (setup.autoRestart) {
-              if (Date.now() - lastLaunchTs > 60_000) {
-                restarts = 0;
-              }
-              if (restarts < 3) {
-                restarts += 1;
-                status = 'restarting';
-                activePid = null;
-                pushLog(
-                  `${bundle.executable} завершился (${code ?? 'unknown'}). Автоперезапуск (${restarts}/3)…`
-                );
-                emitEvent({ type: 'restarting', attempt: restarts, max: 3 });
-                try {
-                  await sleep(1500, controller.signal);
-                  const nextChild = await real.startProcess(
-                    bundle,
-                    setup,
-                    strategy,
-                    controller.signal
-                  );
-                  lastLaunchTs = Date.now();
-                  status = 'active';
-                  activePid = nextChild.pid || 0;
-                  activeExecutable = bundle.executable;
-                  startedAt = Date.now();
-                  attachRealWatcher(real, bundle, nextChild);
-                  startTelemetry(real, activePid, controller.signal);
-                  pushLog(`${bundle.executable} перезапущен · PID ${activePid}`);
-                  emitEvent({
-                    type: 'active',
-                    pid: activePid,
-                    strategy,
-                    executable: bundle.executable,
-                    profile: setup.profile,
-                    startedAt,
-                    restarts,
-                  });
-                } catch (err) {
-                  await killOwnedChild();
-                  status = 'off';
-                  activePid = null;
-                  activeExecutable = null;
-                  startedAt = null;
-                  currentAbort = null;
-                  if (err && err.isCancelled) {
-                    pushLog('Остановлено');
-                    emitEvent({ type: 'stopped' });
-                  } else {
-                    const msg = err ? err.message : String(err);
-                    pushLog(msg);
-                    emitEvent({ type: 'error', message: msg });
-                  }
-                }
-                return;
-              }
-            }
-
-            status = 'off';
-            activePid = null;
-            activeExecutable = null;
-            startedAt = null;
-            currentAbort = null;
-            const msg = `${bundle.executable} завершился (${code ?? 'unknown'}). Проверьте права администратора, драйвер WinDivert и файлы релиза.`;
-            pushLog(msg);
-            emitEvent({ type: 'error', message: msg });
-          };
-          child.once('exit', childExitListener);
-        };
-
         try {
           checkCancel(controller.signal);
           const real = createRealContext();
+          activeRealCtx = real;
           await real.ensureIdle(controller.signal);
           const bundle = openBundle(setup.folder);
+          activeBundle = bundle;
           const child = await real.startProcess(bundle, setup, strategy, controller.signal);
           const pid = child.pid || 0;
           lastLaunchTs = Date.now();
-          attachRealWatcher(real, bundle, child);
+          attachRealWatcher(real, bundle, child, strategy, setup, controller.signal);
 
           checkCancel(controller.signal);
           status = 'active';
@@ -1500,6 +1639,7 @@ const {
           activeExecutable = bundle.executable;
           startedAt = Date.now();
           startTelemetry(real, pid, controller.signal);
+          startWatchdog(real, setup, controller.signal);
           pushLog(`${bundle.executable} (${bundle.version}) запущен · PID ${pid}`);
           emitEvent({
             type: 'active',
@@ -1512,12 +1652,16 @@ const {
           });
         } catch (err) {
           stopTelemetry();
+          stopWatchdog();
           await killOwnedChild();
           status = 'off';
           activePid = null;
           activeExecutable = null;
           startedAt = null;
           currentAbort = null;
+          activeBundle = null;
+          activeRealCtx = null;
+          activeSetup = null;
           if (err && err.isCancelled) {
             pushLog('Остановлено');
             emitEvent({ type: 'stopped' });
@@ -1651,10 +1795,14 @@ const {
       const wasActive = status === 'active' || status === 'restarting';
       status = 'stopping';
       stopTelemetry();
+      stopWatchdog();
       if (currentAbort) {
         currentAbort.abort();
       }
       await killOwnedChild();
+      if (restartPromise) {
+        await restartPromise.catch(() => {});
+      }
       if (currentTask) {
         await currentTask.catch(() => {});
       }
@@ -1666,19 +1814,142 @@ const {
         progress = null;
         lastMetrics = null;
         currentAbort = null;
+        activeBundle = null;
+        activeRealCtx = null;
+        activeSetup = null;
         pushLog('Остановлено');
         emitEvent({ type: 'stopped' });
       }
     }
 
-    async function restartActive() {
-      if (status !== 'active' || !lastStartOpts) {
+    async function restartActive({ reason = 'manual', flushDns = false } = {}) {
+      if (restartPromise) {
+        return restartPromise;
+      }
+      if (
+        status !== 'active' ||
+        !lastStartOpts ||
+        !activeBundle ||
+        !activeRealCtx ||
+        !activeSetup ||
+        !currentAbort
+      ) {
         return { ok: false };
       }
-      const savedOpts = { ...lastStartOpts };
-      await stop();
-      await start(savedOpts);
-      return { ok: true };
+
+      const reasonMap = {
+        'network-change': 'Изменение сети / VPN',
+        watchdog: 'Потеря отклика обхода',
+        resume: 'Выход из сна',
+        manual: 'Ручное переподключение',
+      };
+      const reasonLabel = reasonMap[reason] || 'Переподключение';
+      if (reason === 'network-change' || reason === 'manual' || reason === 'resume') {
+        watchdogRecoveries = 0;
+        watchdogExhaustedLogged = false;
+      }
+      lastRecoveryTs = Date.now();
+      status = 'restarting';
+      stopTelemetry();
+      stopWatchdog();
+      restarts += 1;
+      activePid = null;
+      const execName = activeBundle.executable;
+      const strategy = activeStrategy;
+      const setup = activeSetup;
+      const realCtx = activeRealCtx;
+      const signal = currentAbort.signal;
+
+      pushLog(`Переподключение ${execName}: ${reasonLabel}…`);
+      emitEvent({ type: 'restarting', attempt: restarts, max: 3, reason });
+
+      restartPromise = (async () => {
+        try {
+          checkCancel(signal);
+          await killOwnedChild();
+          if (restartSettleMs > 0) {
+            await sleep(restartSettleMs, signal);
+          }
+          if (flushDns && typeof realCtx.flushDns === 'function') {
+            try {
+              await realCtx.flushDns(signal);
+            } catch {
+              // ignore DNS flush errors
+            }
+          }
+          checkCancel(signal);
+          const bundle = openBundle(setup.folder);
+          activeBundle = bundle;
+          const nextChild = await realCtx.startProcess(bundle, setup, strategy, signal);
+          lastLaunchTs = Date.now();
+          status = 'active';
+          activePid = nextChild.pid || 0;
+          activeExecutable = bundle.executable;
+          startedAt = Date.now();
+          attachRealWatcher(realCtx, bundle, nextChild, strategy, setup, signal);
+          startTelemetry(realCtx, activePid, signal);
+          startWatchdog(realCtx, setup, signal);
+          pushLog(`${bundle.executable} переподключён (${reasonLabel}) · PID ${activePid}`);
+          emitEvent({
+            type: 'active',
+            pid: activePid,
+            strategy,
+            executable: bundle.executable,
+            profile: setup.profile,
+            startedAt,
+            restarts,
+            reason,
+          });
+          return { ok: true };
+        } catch (err) {
+          await killOwnedChild();
+          if (status !== 'stopping') {
+            status = 'off';
+            activePid = null;
+            activeExecutable = null;
+            startedAt = null;
+            currentAbort = null;
+            activeBundle = null;
+            activeRealCtx = null;
+            activeSetup = null;
+          }
+          if (err && err.isCancelled) {
+            pushLog('Остановлено');
+            emitEvent({ type: 'stopped' });
+            return { ok: false, cancelled: true };
+          }
+          const msg = err ? err.message : String(err);
+          pushLog(msg);
+          emitEvent({ type: 'error', message: msg });
+          return { ok: false, error: msg };
+        } finally {
+          restartPromise = null;
+        }
+      })();
+
+      return restartPromise;
+    }
+
+    function setRuntimeOptions({ autoRestart, netWatchdog } = {}) {
+      if (lastStartOpts) {
+        if (typeof autoRestart === 'boolean') lastStartOpts.autoRestart = autoRestart;
+        if (typeof netWatchdog === 'boolean') lastStartOpts.netWatchdog = netWatchdog;
+      }
+      if (activeSetup) {
+        if (typeof autoRestart === 'boolean') activeSetup.autoRestart = autoRestart;
+        if (typeof netWatchdog === 'boolean') activeSetup.netWatchdog = netWatchdog;
+      }
+      if (status === 'active' && activeRealCtx && activeSetup && currentAbort) {
+        if (typeof netWatchdog === 'boolean') {
+          if (netWatchdog) {
+            if (!watchdogTimer) {
+              startWatchdog(activeRealCtx, activeSetup, currentAbort.signal);
+            }
+          } else {
+            stopWatchdog();
+          }
+        }
+      }
     }
 
     async function dispose() {
@@ -1692,6 +1963,7 @@ const {
       autotest,
       stop,
       restartActive,
+      setRuntimeOptions,
       dispose,
     });
   }

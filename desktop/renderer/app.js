@@ -55,7 +55,8 @@
     profile: 'all',
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     minimizeToTray: true,
-    autoRestart: false,
+    autoRestart: true,
+    netWatchdog: true,
     autoStart: false,
     autostartSupported: false,
     startMinimized: false,
@@ -856,6 +857,7 @@
       autotestMode: state.autotestMode,
       youtubeWsMode: state.youtubeWsMode || 'ws-disorder',
       autoRestart: state.autoRestart,
+      netWatchdog: state.netWatchdog,
     };
 
     if (action.type === 'test') {
@@ -1198,6 +1200,19 @@
         )
       );
     } else {
+      if (running) {
+        actions.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary tactile',
+              onClick: () => void api.restart(),
+            },
+            'Переподключить'
+          )
+        );
+      }
       actions.push(
         el(
           'button',
@@ -2467,8 +2482,26 @@
             'До 3 попыток повторного запуска при неожиданном завершении процесса'
           )
         ),
-        makeSwitch(state.autoRestart, isBusy(), () => {
+        makeSwitch(state.autoRestart, false, () => {
           void persistConfig({ autoRestart: !state.autoRestart });
+          render();
+        })
+      ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'toggle-title' }, 'Автовосстановление при смене VPN/сети и зависании'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            'Перезапускает WinDivert и сбрасывает DNS после переподключения VPN или при потере отклика'
+          )
+        ),
+        makeSwitch(state.netWatchdog, false, () => {
+          void persistConfig({ netWatchdog: !state.netWatchdog });
           render();
         })
       ),
@@ -3148,6 +3181,14 @@
         },
       });
     } else {
+      if (state.status === 'active') {
+        cmds.push({
+          id: 'restart',
+          title: 'Переподключить обход (WinDivert + DNS)',
+          sub: state.activeStrategy || '',
+          run: () => void api.restart(),
+        });
+      }
       cmds.push({
         id: 'stop',
         title: state.status === 'active' ? 'Остановить Zapret' : 'Отменить операцию',
@@ -3606,6 +3647,9 @@
     } else if (ev.type === 'download') {
       state.downloadState = ev;
       if (state.page === 'settings' && !state.compactMode) render();
+    } else if (ev.type === 'conflicts' && ev.conflicts) {
+      state.conflicts = ev.conflicts;
+      updateConflictBanner();
     } else if (ev.type === 'config' && ev.config) {
       Object.assign(state, ev.config);
       render();
@@ -3636,7 +3680,10 @@
       state.reducedMotion = Boolean(info.config.reducedMotion);
       state.minimizeToTray =
         typeof info.config.minimizeToTray === 'boolean' ? info.config.minimizeToTray : true;
-      state.autoRestart = Boolean(info.config.autoRestart);
+      state.autoRestart =
+        typeof info.config.autoRestart === 'boolean' ? info.config.autoRestart : true;
+      state.netWatchdog =
+        typeof info.config.netWatchdog === 'boolean' ? info.config.netWatchdog : true;
       state.autoStart = Boolean(info.config.autoStart);
       state.startMinimized = Boolean(info.config.startMinimized);
       state.autoConnectOnLaunch = Boolean(info.config.autoConnectOnLaunch);

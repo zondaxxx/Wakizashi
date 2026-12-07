@@ -259,7 +259,7 @@ async function runHealthCheck({
 function formatDiagnosticReport({
   platform = process.platform,
   osRelease = os.release(),
-  appVersion = '1.0.0',
+  appVersion = '1.0.1',
   flowsealVersion = '2.0.0',
   config = {},
   snapshot = {},

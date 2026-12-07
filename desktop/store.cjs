@@ -31,7 +31,8 @@ const DEFAULT_CONFIG = Object.freeze({
   youtubeWsMode: 'ws-disorder',
   reducedMotion: false,
   minimizeToTray: true,
-  autoRestart: false,
+  autoRestart: true,
+  netWatchdog: true,
   autoStart: false,
   startMinimized: false,
   autoConnectOnLaunch: false,
@@ -113,6 +114,8 @@ function sanitizeConfig(raw, fallbackFolder = '') {
         : DEFAULT_CONFIG.minimizeToTray,
     autoRestart:
       typeof input.autoRestart === 'boolean' ? input.autoRestart : DEFAULT_CONFIG.autoRestart,
+    netWatchdog:
+      typeof input.netWatchdog === 'boolean' ? input.netWatchdog : DEFAULT_CONFIG.netWatchdog,
     autoStart:
       typeof input.autoStart === 'boolean' ? input.autoStart : DEFAULT_CONFIG.autoStart,
     startMinimized:
