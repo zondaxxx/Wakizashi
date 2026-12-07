@@ -55,6 +55,7 @@ const { getDefaultInstallDir, runInstallPipeline } = require('./installer-backen
 const { isSameLocalFileUrl } = require('./url-guard.cjs');
 const { createNetworkWatcher } = require('./net-watch.cjs');
 const { checkAppUpdate, downloadAppUpdate } = require('./app-updater.cjs');
+const { runAutoFix } = require('./autofix.cjs');
 const {
   DOMAIN_PRESET_CATEGORIES,
   INCLUDE_DOMAIN_PRESETS,
@@ -1192,6 +1193,41 @@ function registerIpc() {
     return res;
   });
 
+  handleSecure('zapret:autoFix', async (_event, opts) => {
+    const cfg = store ? store.get() : {};
+    const res = await runAutoFix({
+      mode: 'app',
+      folder: typeof opts?.folder === 'string' ? opts.folder : cfg.folder || '',
+      profile: opts?.profile || cfg.profile || 'all',
+      game: typeof opts?.game === 'string' ? opts.game : cfg.game || '',
+      userDataDir: app.getPath('userData'),
+      isElevated,
+      platform: process.platform,
+      env: process.env,
+      populateStarterDomains: Boolean(opts?.populateStarterDomains),
+      enableAiDnsFix: opts?.enableAiDnsFix !== false,
+      engine,
+      store,
+      onProgress: (progress) => {
+        sendToRenderer({ type: 'autoFixProgress', ...progress });
+      },
+    });
+    if (res && res.dnsStatus) {
+      lastDnsStatus = res.dnsStatus;
+      sendToRenderer({ type: 'dns', dnsStatus: lastDnsStatus });
+    }
+    if (store) {
+      sendToRenderer({ type: 'config', config: store.get() });
+    }
+    sendToRenderer({
+      type: 'log',
+      message: `Автофикс: ${res?.summary || 'завершён'}`,
+      time: new Date().toISOString(),
+    });
+    updateTray();
+    return res;
+  });
+
   handleSecure('zapret:checkAppUpdate', async () => {
     try {
       return await checkAppUpdate({ currentVersion: app.getVersion() });
@@ -1351,6 +1387,7 @@ function startInstallerApp() {
         createDesktopShortcut: opts?.createDesktopShortcut !== false,
         createStartMenuShortcut: opts?.createStartMenuShortcut !== false,
         enableAutostart: Boolean(opts?.enableAutostart),
+        enableAutoFix: opts?.enableAutoFix !== false,
         version: app.getVersion(),
         signal: installAbort.signal,
         onProgress: (payload) => {
@@ -1500,6 +1537,7 @@ function startInstallerApp() {
         createDesktopShortcut: true,
         createStartMenuShortcut: true,
         enableAutostart: false,
+        enableAutoFix: true,
         version: app.getVersion(),
       });
       if (!res || !res.ok) {

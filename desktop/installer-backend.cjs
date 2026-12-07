@@ -14,6 +14,7 @@ const { execFile } = require('node:child_process');
 const { RELEASE_CATALOG, getReleaseSpec, downloadFlowsealRelease } = require('./downloader.cjs');
 const { createStore } = require('./store.cjs');
 const { setAutostart } = require('./autostart.cjs');
+const { runAutoFix } = require('./autofix.cjs');
 
 function getDefaultInstallDir(env = process.env) {
   const pf = env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
@@ -303,11 +304,13 @@ async function runInstallPipeline({
   createDesktopShortcut = true,
   createStartMenuShortcut = true,
   enableAutostart = false,
-  version = '1.2.0',
+  enableAutoFix = true,
+  version = '1.3.0',
   platform = process.platform,
   env = process.env,
   fetchImpl = global.fetch,
   downloadReleaseImpl = downloadFlowsealRelease,
+  runAutoFixImpl = runAutoFix,
   execFileImpl = execFile,
   onProgress,
   signal,
@@ -434,11 +437,61 @@ async function runInstallPipeline({
     }
   }
 
+  let primaryFolder = '';
+  let configStore = null;
   if (installedReleases.length > 0) {
     const primary = installedReleases.find((r) => r.id === '2.0.0') || installedReleases[0];
-    const store = createStore(path.join(userDataDir, 'config.json'));
-    store.load();
-    store.save({ folder: primary.path });
+    primaryFolder = primary.path;
+    configStore = createStore(path.join(userDataDir, 'config.json'));
+    configStore.load();
+    configStore.save({ folder: primary.path });
+  }
+
+  let autoFixSummary = null;
+  if (enableAutoFix && installedReleases.length > 0) {
+    if (signal && signal.aborted) {
+      throw new Error('Установка отменена.');
+    }
+    emit({
+      stage: 'verifying',
+      percent: 88,
+      headline: 'Проверка сети и автофикс…',
+      detail: 'Стратегия обхода, превью YouTube и DNS для ИИ',
+    });
+    try {
+      autoFixSummary = await runAutoFixImpl({
+        mode: 'installer',
+        folder: primaryFolder,
+        userDataDir,
+        isElevated: platform === 'win32',
+        platform,
+        env,
+        populateStarterDomains: true,
+        enableAiDnsFix: true,
+        store: configStore,
+        signal,
+        execFileImpl,
+        onProgress: (p) => {
+          const pct = Math.min(
+            92,
+            88 + Math.round((((p.stepIndex || 0) + 1) / Math.max(1, p.totalSteps || 5)) * 4)
+          );
+          emit({
+            stage: 'verifying',
+            percent: pct,
+            headline: 'Проверка сети и автофикс…',
+            detail: p.message || 'Проверка окружения…',
+          });
+        },
+      });
+    } catch (err) {
+      if (signal && signal.aborted || err?.isCancelled) {
+        throw err;
+      }
+      const msg = err ? err.message : String(err);
+      warnings.push(`Автофикс: ${msg}`);
+      autoFixSummary = { ok: false, summary: msg, steps: [] };
+    }
   }
 
   if (signal && signal.aborted) {
@@ -447,7 +500,7 @@ async function runInstallPipeline({
 
   emit({
     stage: 'registering',
-    percent: 90,
+    percent: 94,
     headline: 'Создание ярлыков и регистрация…',
     detail: 'Пуск, рабочий стол и запись в Windows',
   });
@@ -491,6 +544,7 @@ async function runInstallPipeline({
     installDir: targetDir,
     exePath,
     installedReleases,
+    autoFix: autoFixSummary,
     warnings,
   };
 }

@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('zapretApi', {
   switchStrategy: (strategy) => ipcRenderer.invoke('zapret:switchStrategy', strategy),
   quickCheck: (opts) => ipcRenderer.invoke('zapret:quickCheck', opts),
   resetNetwork: () => ipcRenderer.invoke('zapret:resetNetwork'),
+  autoFix: (opts) => ipcRenderer.invoke('zapret:autoFix', opts),
   checkAppUpdate: () => ipcRenderer.invoke('zapret:checkAppUpdate'),
   installAppUpdate: (payload) => ipcRenderer.invoke('zapret:installAppUpdate', payload),
   stop: () => ipcRenderer.invoke('zapret:stop'),

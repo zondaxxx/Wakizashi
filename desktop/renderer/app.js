@@ -27,7 +27,7 @@
 
   const state = {
     platform: 'win32',
-    appVersion: '1.2.0',
+    appVersion: '1.3.0',
     version: '2.0.0',
     domainPresets: { categories: [], include: [], exclude: [], starterIds: [] },
     presetCategory: 'all',
@@ -114,6 +114,9 @@
     resetNotice: null,
     healthCheck: null,
     healthBusy: false,
+    autoFixBusy: false,
+    autoFixProgress: null,
+    autoFixResult: null,
     conflicts: null,
     conflictBusy: false,
     conflictDismissed: false,
@@ -1562,7 +1565,7 @@
             {
               type: 'button',
               className: 'btn-link',
-              disabled: state.quickBusy || state.status === 'testing',
+              disabled: state.quickBusy || state.autoFixBusy || state.status === 'testing',
               onClick: () => void runQuickCheck(),
             },
             state.quickBusy ? 'Проверка…' : 'Проверить'
@@ -1596,7 +1599,21 @@
             onClick: () => setPage('diagnostics'),
           },
           'Открыть диагностику →'
-        )
+        ),
+        typeof api.autoFix === 'function' &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-link',
+              disabled: state.autoFixBusy || state.status === 'testing',
+              onClick: () => {
+                setPage('diagnostics');
+                void handleRunAutoFix();
+              },
+            },
+            state.autoFixBusy ? 'Автофикс…' : 'Автофикс'
+          )
       )
     );
 
@@ -2407,6 +2424,74 @@
     render();
   }
 
+  async function runYtimgAutoFix() {
+    if (state.ytimgBusy) return;
+    state.ytimgBusy = true;
+    render();
+    try {
+      const scan = await api.probeYtimg();
+      state.ytimgProbe = scan;
+      if (scan && scan.recommendedIp) {
+        const res = await api.applyYtimgFix(scan.recommendedIp);
+        if (res && res.ok) {
+          if (res.status) state.ytimgHostsStatus = res.status;
+          showToast(`Превью YouTube: прописан рабочий IP ${res.ip} в hosts`);
+        } else {
+          showToast((res && res.error) || 'Не удалось записать IP в hosts', 'warn');
+        }
+      } else {
+        showToast('Рабочий CDN IP для превью YouTube не найден.', 'warn');
+      }
+      state.ytimgHostsStatus = await api.getYtimgStatus();
+    } finally {
+      state.ytimgBusy = false;
+      render();
+    }
+  }
+
+  async function handleRunAutoFix() {
+    if (state.autoFixBusy || typeof api.autoFix !== 'function') return;
+    state.autoFixBusy = true;
+    state.autoFixProgress = {
+      stepIndex: 0,
+      totalSteps: 5,
+      message: 'Запуск комплексной диагностики и автоисправления…',
+    };
+    render();
+    try {
+      const res = await api.autoFix({
+        folder: state.folder,
+        profile: state.profile,
+        game: state.game,
+      });
+      state.autoFixResult = res;
+      if (res && res.activeFolder && res.activeFolder !== state.folder) {
+        state.folder = res.activeFolder;
+        await validateFolderLive(res.activeFolder);
+      }
+      if (res && res.ytimgHostsStatus) {
+        state.ytimgHostsStatus = res.ytimgHostsStatus;
+      }
+      if (res && res.dnsStatus) {
+        state.dnsStatus = res.dnsStatus;
+      }
+      if (res && res.fixedCount > 0) {
+        showToast(`Автофикс: исправлено проблем — ${res.fixedCount}`);
+      } else if (res && res.warnCount > 0) {
+        showToast(res.summary || 'Есть замечания — проверьте детали в Диагностике', 'warn');
+      } else {
+        showToast('Автофикс: все проверки пройдены успешно');
+      }
+    } catch (err) {
+      state.error = err ? err.message : String(err);
+      showToast(state.error, 'warn');
+    } finally {
+      state.autoFixBusy = false;
+      state.autoFixProgress = null;
+      render();
+    }
+  }
+
   async function refreshConflicts(notifyClean = false) {
     if (state.conflictBusy || typeof api.scanConflicts !== 'function') return;
     state.conflictBusy = true;
@@ -2457,8 +2542,18 @@
           'button',
           {
             type: 'button',
+            className: 'btn btn-primary tactile',
+            disabled: state.autoFixBusy || state.healthBusy || state.status === 'testing',
+            onClick: () => void handleRunAutoFix(),
+          },
+          state.autoFixBusy ? 'Автоисправление…' : 'Автофикс проблем'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
             className: 'btn btn-secondary tactile',
-            disabled: state.healthBusy,
+            disabled: state.healthBusy || state.autoFixBusy,
             onClick: async () => {
               state.healthBusy = true;
               render();
@@ -2483,7 +2578,7 @@
           {
             type: 'button',
             className: 'btn btn-ghost tactile',
-            disabled: state.conflictBusy,
+            disabled: state.conflictBusy || state.autoFixBusy,
             onClick: async () => {
               state.conflictDismissed = false;
               await refreshConflicts(true);
@@ -2497,7 +2592,7 @@
           {
             type: 'button',
             className: 'btn btn-ghost tactile',
-            disabled: state.resetBusy,
+            disabled: state.resetBusy || state.autoFixBusy,
             onClick: async () => {
               state.resetBusy = true;
               state.resetNotice = null;
@@ -2519,6 +2614,83 @@
           state.resetBusy ? 'Сброс…' : 'Сброс WinDivert и DNS'
         )
       ),
+      state.autoFixBusy &&
+        state.autoFixProgress &&
+        el(
+          'div',
+          { className: 'progress-wrap' },
+          el(
+            'div',
+            { className: 'progress-track' },
+            el('div', {
+              className: 'progress-fill',
+              style: {
+                width: `${Math.min(
+                  100,
+                  Math.max(
+                    12,
+                    Math.round(
+                      ((state.autoFixProgress.stepIndex + 1) /
+                        Math.max(1, state.autoFixProgress.totalSteps || 5)) *
+                        100
+                    )
+                  )
+                )}%`,
+              },
+            })
+          ),
+          el(
+            'div',
+            { className: 'progress-caption' },
+            `Шаг ${(state.autoFixProgress.stepIndex || 0) + 1} из ${
+              state.autoFixProgress.totalSteps || 5
+            }: ${state.autoFixProgress.message || ''}`
+          )
+        ),
+      state.autoFixResult &&
+        el(
+          'div',
+          { className: 'stack' },
+          el(
+            'div',
+            {
+              className: `status-pill ${state.autoFixResult.warnCount > 0 ? 'warn' : 'ok'}`,
+            },
+            `Автофикс (${formatTime(state.autoFixResult.checkedAt)}): ${state.autoFixResult.summary}`
+          ),
+          Array.isArray(state.autoFixResult.steps) &&
+            el(
+              'div',
+              { className: 'health-grid' },
+              state.autoFixResult.steps.map((step) => {
+                const badgeCls =
+                  step.status === 'ok' || step.status === 'fixed'
+                    ? 'badge-mint'
+                    : step.status === 'warn'
+                    ? 'badge-warn'
+                    : 'badge-info';
+                const badgeLabel =
+                  step.status === 'fixed'
+                    ? 'Исправлено'
+                    : step.status === 'ok'
+                    ? 'OK'
+                    : step.status === 'warn'
+                    ? 'Внимание'
+                    : 'Инфо';
+                return el(
+                  'div',
+                  { className: 'health-row' },
+                  el(
+                    'div',
+                    null,
+                    el('div', { className: 'health-title' }, step.title),
+                    el('div', { className: 'health-detail' }, step.detail)
+                  ),
+                  el('span', { className: `badge ${badgeCls}` }, badgeLabel)
+                );
+              })
+            )
+        ),
       state.resetNotice &&
         el(
           'div',
@@ -2590,6 +2762,16 @@
           {
             type: 'button',
             className: 'btn btn-secondary tactile',
+            disabled: state.ytimgBusy,
+            onClick: () => void runYtimgAutoFix(),
+          },
+          state.ytimgBusy ? 'Поиск IP…' : 'Автофикс превью (hosts)'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
             disabled: state.ytimgBusy,
             onClick: () => void runYtimgScan(),
           },
@@ -3914,6 +4096,17 @@
     }
 
     cmds.push({
+      id: 'autofix',
+      title: 'Автофикс: проверить и исправить обход, превью YouTube и DNS',
+      sub: 'Автоисправление проблем',
+      run: async () => {
+        if (state.compactMode) await toggleCompactMode(false);
+        setPage('diagnostics');
+        await handleRunAutoFix();
+      },
+    });
+
+    cmds.push({
       id: 'health',
       title: 'Запустить Health Check окружения',
       sub: 'Диагностика',
@@ -4445,6 +4638,9 @@
     } else if (ev.type === 'conflicts' && ev.conflicts) {
       state.conflicts = ev.conflicts;
       updateConflictBanner();
+    } else if (ev.type === 'autoFixProgress') {
+      state.autoFixProgress = ev;
+      if (state.page === 'diagnostics' && !state.compactMode) render();
     } else if (ev.type === 'dns' && ev.dnsStatus) {
       state.dnsStatus = ev.dnsStatus;
       if (state.page === 'profiles' && !state.compactMode) render();

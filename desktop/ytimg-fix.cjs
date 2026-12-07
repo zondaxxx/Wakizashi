@@ -120,6 +120,34 @@ function removeManagedHostsContent(content) {
   return `${stripped}${eol}`;
 }
 
+function formatCurlProbeError(err, code) {
+  if (Number.isFinite(code) && code > 0) {
+    return `HTTP ${code}`;
+  }
+  if (!err) {
+    return 'Нет ответа';
+  }
+  if (err.killed || err.code === 28 || err.signal === 'SIGTERM') {
+    return 'Таймаут';
+  }
+  if (err.code === 35 || err.code === 60 || err.code === 56) {
+    return 'Сброс TLS';
+  }
+  if (err.code === 7) {
+    return 'Нет соединения';
+  }
+  if (err.code === 6) {
+    return 'Ошибка DNS';
+  }
+  if (err.code === 'ENOENT') {
+    return 'curl не найден';
+  }
+  if (Number.isInteger(err.code) && err.code > 0) {
+    return `Недоступен (${err.code})`;
+  }
+  return 'Недоступен';
+}
+
 function probeSingleIp({ ip, curlCmd, devNull, execFileImpl }) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -130,10 +158,8 @@ function probeSingleIp({ ip, curlCmd, devNull, execFileImpl }) {
           '--disable',
           '--silent',
           '--head',
-          '--proxy',
-          '',
-          '--proto',
-          '=https',
+          '--noproxy',
+          '*',
           '--connect-timeout',
           '3',
           '--max-time',
@@ -156,7 +182,7 @@ function probeSingleIp({ ip, curlCmd, devNull, execFileImpl }) {
             ok,
             httpCode: code || null,
             latencyMs: ok ? ms : null,
-            error: ok ? null : err ? err.message : code ? `HTTP ${code}` : 'Нет ответа',
+            error: ok ? null : formatCurlProbeError(err, code),
           });
         }
       );
@@ -166,7 +192,7 @@ function probeSingleIp({ ip, curlCmd, devNull, execFileImpl }) {
         ok: false,
         httpCode: null,
         latencyMs: null,
-        error: err ? err.message : 'Ошибка curl',
+        error: formatCurlProbeError(err, 0),
       });
     }
   });
@@ -343,6 +369,7 @@ module.exports = {
   parseManagedHostsStatus,
   applyManagedHostsContent,
   removeManagedHostsContent,
+  formatCurlProbeError,
   probeYtimgIps,
   getYtimgHostsStatus,
   applyYtimgHostsFix,

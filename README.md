@@ -44,7 +44,7 @@
 
 | Вариант | Что внутри | Кому подойдёт | Ссылка |
 |---|---|---|---|
-| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.2.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.2.0.exe) |
+| **Кастомный Sakura-установщик** | Ставит Wakizashi в `Program Files`, создаёт ярлыки с запуском от администратора, умеет **сразу докачать Flowseal `2.0.0` / `1.10.4` / `1.9.9d`**, провести **послеустановочный автофикс сети** и настроить автозапуск без UAC | Обычная установка «в два клика» | [**Скачать `Wakizashi-Setup-1.3.0.exe`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-Setup-1.3.0.exe) |
 | **Портативная сборка (ZIP)** | Распакованное приложение без инсталлятора, встроенный запрос прав UAC | Переносной запуск / ручная установка | [**Скачать `Wakizashi-win32-x64.zip`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/Wakizashi-win32-x64.zip) |
 | **Контрольные суммы** | Хэши релизных файлов | Проверка целостности сборок | [**`SHA256SUMS.txt`**](https://github.com/zondaxxx/Wakizashi/releases/latest/download/SHA256SUMS.txt) |
 
@@ -98,7 +98,7 @@
 
 ### 4. Автоподбор, диагностика и управление
 - **Три режима проверки:** **Быстрый** (4 базовые стратегии), **Полный** (все найденные `general*.bat` из папки Flowseal) и проверка **одной выбранной стратегии**.
-- **Двойная верификация целей и STUN UDP:** проверяет `YouTube · HTTPS` (плюс доп. проверку превью `i.ytimg.com`), `Discord · HTTPS`, голосовую связь по **UDP/STUN** и (при указании сервера) игровой порт. Доступна быстрая живая проверка прямо с главной без остановки `winws2`.
+- **Двойная верификация целей, STUN UDP и 1-клик Автофикс:** проверяет `YouTube · HTTPS` (плюс доп. проверку превью `i.ytimg.com`), `Discord · HTTPS`, голосовую связь по **UDP/STUN** и (при указании сервера) игровой порт. Кнопка **«Автофикс проблем»** (в Диагностике, на Главной, в `Ctrl+K` и при установке) сама чистит зависший `WinDivert`, подбирает и запускает рабочую стратегию, прописывает быстрый IP для `i.ytimg.com` в `hosts` и при геоблоке ChatGPT на DHCP предлагает/включает `Xbox DNS`. Доступна быстрая живая проверка прямо с главной без остановки `winws2`.
 - **Палитра команд `Ctrl+K` и управление из трея:** смена вкладок `Alt+1`–`Alt+5`, мини-виджет `380×500`, выбор стратегии прямо из меню трея, пинг сервисов в тултипе трея, горячая клавиша (`Ctrl+Shift+Z`), автообновление самого Wakizashi с GitHub Releases по `SHA256SUMS.txt`, автоперезапуск при падении `winws`/`winws2`, выход из сна и **тихий автозапуск без окна UAC**.
 - **Пользовательские списки, 25+ пресетов и Xbox DNS (для нейросетей):** категории пресетов для РФ (OpenAI / ChatGPT, Claude, Gemini, Grok / Midjourney, Copilot / Cursor, Instagram, Facebook, X, TikTok, Telegram Web, WhatsApp / Signal, Reddit / LinkedIn, Twitch, Spotify, SoundCloud, Netflix / Anime, RuTracker, Steam, Roblox / Brawl, Epic / Riot / EA / Battle.net, Xbox / PS, Notion / Figma / Canva, GitHub / Docker + исключения для банков, маркетплейсов и кинотеатров РФ), а также встроенный 1-клик переключатель **Xbox DNS (`176.99.11.77`) / Comss.one DNS / Cloudflare / DHCP** с тестом пинга для работы ИИ-сервисов и консолей без VPN.
 

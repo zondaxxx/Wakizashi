@@ -9,7 +9,7 @@
 
   const state = {
     view: 'setup', // 'setup' | 'installing' | 'done'
-    version: '1.0.1',
+    version: '1.3.0',
     installDir: 'C:\\Program Files\\Wakizashi',
     releases: [
       {
@@ -34,6 +34,7 @@
     selectedReleases: new Set(['2.0.0']),
     createShortcuts: true,
     enableAutostart: false,
+    enableAutoFix: true,
     progress: {
       stage: 'prepare',
       percent: 0,
@@ -263,6 +264,7 @@
         createDesktopShortcut: state.createShortcuts,
         createStartMenuShortcut: state.createShortcuts,
         enableAutostart: state.enableAutostart,
+        enableAutoFix: state.enableAutoFix,
       });
 
       if (res && res.ok) {
@@ -401,6 +403,18 @@
             },
           }),
           'Автозапуск вместе с Windows (без UAC)'
+        ),
+        el(
+          'label',
+          { className: 'check-pill' },
+          el('input', {
+            type: 'checkbox',
+            checked: state.enableAutoFix,
+            onChange: (e) => {
+              state.enableAutoFix = e.target.checked;
+            },
+          }),
+          'Автопроверка и автофикс сети (стратегия, hosts превью, DNS для ИИ)'
         )
       ),
       state.error && el('div', { className: 'error-note' }, state.error),
@@ -429,12 +443,15 @@
 
   function renderInstalling() {
     const p = state.progress || {};
-    const stageOrder = ['prepare', 'copying', 'fetching', 'registering', 'done'];
+    const stageOrder = ['prepare', 'copying', 'fetching', 'verifying', 'registering', 'done'];
     const curIdx = Math.max(0, stageOrder.indexOf(p.stage));
     const stepDefs = [
       { id: 'prepare', label: 'Остановка старых процессов' },
       { id: 'copying', label: 'Копирование Wakizashi' },
       { id: 'fetching', label: 'Загрузка стратегий с GitHub' },
+      ...(state.enableAutoFix
+        ? [{ id: 'verifying', label: 'Проверка и автофикс сети' }]
+        : []),
       { id: 'registering', label: 'Ярлыки и регистрация Windows' },
     ];
 
@@ -499,6 +516,55 @@
     const r = state.result || {};
     const fetched = Array.isArray(r.installedReleases) ? r.installedReleases : [];
     const warnings = Array.isArray(r.warnings) ? r.warnings : [];
+    const autoFix = r.autoFix || null;
+
+    const autoFixRows = [];
+    if (autoFix) {
+      if (autoFix.recommendedStrategy) {
+        autoFixRows.push(
+          el(
+            'div',
+            { className: 'summary-row' },
+            el('span', null, 'Подобранная стратегия Zapret'),
+            el('span', { className: 'summary-mono' }, autoFix.recommendedStrategy)
+          )
+        );
+      }
+      if (autoFix.appliedYtimgIp) {
+        autoFixRows.push(
+          el(
+            'div',
+            { className: 'summary-row' },
+            el('span', null, 'Фикс превью YouTube (hosts)'),
+            el('span', { className: 'summary-mono' }, autoFix.appliedYtimgIp)
+          )
+        );
+      }
+      if (autoFix.appliedDnsPresetId) {
+        autoFixRows.push(
+          el(
+            'div',
+            { className: 'summary-row' },
+            el('span', null, 'Системный DNS для нейросетей'),
+            el(
+              'span',
+              { className: 'summary-mono' },
+              autoFix.appliedDnsPresetId === 'xbox-dns' ? 'Xbox DNS' : 'Comss.one DNS'
+            )
+          )
+        );
+      }
+      if (autoFixRows.length === 0 && autoFix.summary) {
+        autoFixRows.push(
+          el(
+            'div',
+            { className: 'summary-row' },
+            el('span', null, 'Автопроверка сети'),
+            el('span', { className: 'summary-mono' }, autoFix.summary)
+          )
+        );
+      }
+    }
 
     return [
       el(
@@ -543,7 +609,8 @@
                 { className: 'summary-row' },
                 el('span', null, 'Стратегии Flowseal'),
                 el('span', { className: 'summary-mono' }, 'скачайте в Настройках')
-              )
+              ),
+          ...autoFixRows
         ),
         warnings.length > 0 &&
           el(

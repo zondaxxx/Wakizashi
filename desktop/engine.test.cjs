@@ -78,8 +78,10 @@ const {
   parseManagedHostsStatus,
   applyManagedHostsContent,
   removeManagedHostsContent,
+  formatCurlProbeError,
   probeYtimgIps,
 } = require('./ytimg-fix.cjs');
+const { runAutoFix, pickInstallerCandidates } = require('./autofix.cjs');
 const { checkElevated, relaunchElevated } = require('./elevation.cjs');
 const {
   validateInstallDir,
@@ -2210,4 +2212,296 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
   });
   assert.equal(denied.ok, false);
   assert.equal(denied.error.includes('администратора'), true);
+});
+
+test('curl probes pass --noproxy * with zero empty args and ytimg-fix sanitizes curl error messages', async () => {
+  assert.equal(formatCurlProbeError({ killed: true }, 0), 'Таймаут');
+  assert.equal(formatCurlProbeError({ code: 35, message: 'Command failed: curl.exe --secret' }, 0), 'Сброс TLS');
+  assert.equal(formatCurlProbeError({ code: 7 }, 0), 'Нет соединения');
+  assert.equal(formatCurlProbeError({ code: 6 }, 0), 'Ошибка DNS');
+  assert.equal(formatCurlProbeError(new Error('Command failed: C:\\WINDOWS\\System32\\curl.exe --proxy'), 0), 'Недоступен');
+  assert.equal(formatCurlProbeError(null, 403), 'HTTP 403');
+
+  const seenArgs = [];
+  const res = await probeYtimgIps({
+    platform: 'win32',
+    resolve4Impl: async () => [],
+    extraIps: ['142.251.144.4'],
+    execFileImpl: (_cmd, args, _opts, cb) => {
+      seenArgs.push(args);
+      assert.equal(args.includes('--noproxy'), true);
+      assert.equal(args.includes('*'), true);
+      assert.equal(args.includes(''), false);
+      const err = new Error('Command failed: C:\\WINDOWS\\System32\\curl.exe --disable --silent --head --noproxy *');
+      err.code = 28;
+      cb(err, '', '');
+    },
+  });
+  assert.equal(seenArgs.length >= 1, true);
+  for (const row of res.results) {
+    assert.equal(row.ok, false);
+    assert.equal(row.error, 'Таймаут');
+    assert.equal(row.error.includes('Command failed'), false);
+  }
+});
+
+test('runAutoFix in app mode repairs hosts, starts strategy via autotest, populates RF domains, and respects manual DNS', async () => {
+  const bundleDir = createSyntheticBundleDir();
+  const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-autofix-app-'));
+  try {
+    const store = createStore(path.join(tmpCfgDir, 'config.json'), {});
+    store.load();
+
+    // Fake engine starting 'off', transitioning to active after autotest + start
+    let snap = {
+      status: 'off',
+      activeStrategy: null,
+      suggested: 'general (ALT).bat',
+      trials: [
+        {
+          strategy: 'general.bat',
+          checks: [
+            { label: 'YouTube · HTTPS', passes: 1, latencyMs: 120 },
+            { label: 'Discord · HTTPS', passes: 2, latencyMs: 90 },
+          ],
+        },
+        {
+          strategy: 'general (ALT).bat',
+          checks: [
+            { label: 'YouTube · HTTPS', passes: 2, latencyMs: 42 },
+            { label: 'Discord · HTTPS', passes: 2, latencyMs: 38 },
+          ],
+        },
+      ],
+    };
+    let startedOpts = null;
+    const fakeEngine = {
+      getSnapshot: () => snap,
+      async autotest() {
+        return { ok: true };
+      },
+      async start(opts) {
+        startedOpts = opts;
+        snap = { ...snap, status: 'active', activeStrategy: opts.strategy };
+      },
+    };
+
+    const cmds = [];
+    const hostsApplied = [];
+    const dnsApplied = [];
+    const res = await runAutoFix({
+      mode: 'app',
+      folder: bundleDir,
+      profile: 'all',
+      isElevated: true,
+      platform: 'win32',
+      populateStarterDomains: true,
+      engine: fakeEngine,
+      store,
+      execFileImpl: (cmd, args, _opts, cb) => {
+        cmds.push({ cmd, args });
+        if (cmd.endsWith('sc.exe') && args[0] === 'query') {
+          cb(null, 'STATE              : 1  STOPPED\n', '');
+          return;
+        }
+        cb(null, '', '');
+      },
+      scanConflictsImpl: async () => ({
+        supported: true,
+        dpiApps: [],
+        services: [],
+        trafficFilters: [],
+        tunnels: [],
+        adapters: [],
+        proxy: { enabled: false, server: '' },
+      }),
+      probeUrlImpl: async (url) => {
+        if (url.includes('youtube.com') || url.includes('discord.com')) {
+          return { ok: false, code: 0, body: '', latencyMs: 3000 };
+        }
+        if (url.includes('i.ytimg.com')) {
+          return { ok: false, code: 0, body: '', latencyMs: 3000 };
+        }
+        if (url.includes('cdn-cgi/trace')) {
+          return { ok: true, code: 200, body: 'fl=1\nloc=RU\n', latencyMs: 40 };
+        }
+        return { ok: true, code: 200, body: '', latencyMs: 25 };
+      },
+      probeYtimgIpsImpl: async () => ({ recommendedIp: '142.251.144.4', results: [] }),
+      getYtimgHostsStatusImpl: () => ({ ok: true, active: false, ip: null, domains: [] }),
+      applyYtimgHostsFixImpl: async ({ ip }) => {
+        hostsApplied.push(ip);
+        return { ok: true, ip, status: { ok: true, active: true, ip, domains: YTIMG_DOMAINS } };
+      },
+      getSystemDnsStatusImpl: async () => ({
+        supported: true,
+        adapters: [{ interfaceIndex: 5, name: 'Ethernet' }],
+        activePresetId: 'auto',
+        activeServers: [],
+      }),
+      probeAllDnsPresetsImpl: async () => ({
+        results: {
+          'xbox-dns': { ok: true, latencyMs: 18 },
+          'comss-dns': { ok: true, latencyMs: 45 },
+        },
+      }),
+      applySystemDnsImpl: async ({ presetId }) => {
+        dnsApplied.push(presetId);
+        return {
+          ok: true,
+          presetId,
+          servers: ['176.99.11.77', '80.78.247.254'],
+          status: {
+            supported: true,
+            adapters: [{ interfaceIndex: 5, name: 'Ethernet' }],
+            activePresetId: presetId,
+            activeServers: ['176.99.11.77', '80.78.247.254'],
+          },
+        };
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.fixedCount, 5);
+    assert.equal(res.recommendedStrategy, 'general (ALT).bat');
+    assert.equal(startedOpts.strategy, 'general (ALT).bat');
+    assert.deepEqual(startedOpts.fallbackStrategies, ['general.bat']);
+    assert.deepEqual(hostsApplied, ['142.251.144.4']);
+    assert.deepEqual(dnsApplied, ['xbox-dns']);
+    assert.equal(cmds.some((c) => c.cmd.endsWith('sc.exe') && c.args[0] === 'delete' && c.args[1] === 'WinDivert'), true);
+    const lists = readUserLists(bundleDir);
+    assert.equal(lists.include.includes('openai.com'), true);
+
+    // Must NOT overwrite non-auto custom static DNS
+    const dnsManualRes = await runAutoFix({
+      mode: 'app',
+      folder: bundleDir,
+      isElevated: true,
+      platform: 'win32',
+      engine: fakeEngine,
+      store,
+      execFileImpl: (_cmd, _args, _opts, cb) => cb(null, '', ''),
+      scanConflictsImpl: async () => ({ supported: true, dpiApps: [], services: [], trafficFilters: [], tunnels: [], adapters: [], proxy: { enabled: false } }),
+      probeUrlImpl: async (url) =>
+        url.includes('cdn-cgi/trace')
+          ? { ok: true, code: 200, body: 'loc=RU\n', latencyMs: 30 }
+          : { ok: true, code: 200, body: '', latencyMs: 25 },
+      getYtimgHostsStatusImpl: () => ({ ok: true, active: false, ip: null, domains: [] }),
+      getSystemDnsStatusImpl: async () => ({
+        supported: true,
+        adapters: [{ interfaceIndex: 5, name: 'Ethernet' }],
+        activePresetId: 'custom',
+        activeServers: ['9.9.9.9'],
+      }),
+      applySystemDnsImpl: async () => {
+        throw new Error('Should not overwrite custom DNS');
+      },
+    });
+    const aiStep = dnsManualRes.steps.find((s) => s.id === 'ai_dns');
+    assert.equal(aiStep.status, 'warn');
+    assert.equal(aiStep.detail.includes('ручной DNS'), true);
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+    fs.rmSync(tmpCfgDir, { recursive: true, force: true });
+  }
+});
+
+test('runAutoFix in installer mode selects strategy, kills temporary child, and integrates into runInstallPipeline', async () => {
+  const candidates = pickInstallerCandidates(['general (ALT2).bat', 'general.bat', 'extra.bat']);
+  assert.equal(candidates[0], 'general.bat');
+  assert.equal(candidates[1], 'general (ALT2).bat');
+
+  const bundleDir = createSyntheticBundleDir();
+  const payloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-inst-af-src-'));
+  const installDir = path.join(os.tmpdir(), `wakizashi-inst-af-dst-${Date.now()}`);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakizashi-inst-af-ud-'));
+  try {
+    fs.writeFileSync(path.join(payloadDir, 'Wakizashi.exe'), 'exe');
+    let spawnedArgs = [];
+    let killed = 0;
+
+    const fakeSpawn = (_exe, args) => {
+      spawnedArgs.push(args);
+      const ee = new EventEmitter();
+      ee.pid = 4242;
+      ee.kill = () => {
+        killed += 1;
+      };
+      return ee;
+    };
+
+    const store = createStore(path.join(userDataDir, 'config.json'), {});
+    store.load();
+
+    const installerFix = await runAutoFix({
+      mode: 'installer',
+      folder: bundleDir,
+      isElevated: true,
+      platform: 'win32',
+      populateStarterDomains: true,
+      store,
+      spawnImpl: fakeSpawn,
+      execFileImpl: (_cmd, _args, _opts, cb) => cb(null, '', ''),
+      scanConflictsImpl: async () => ({ supported: true, dpiApps: [], services: [], trafficFilters: [], tunnels: [], adapters: [], proxy: { enabled: false } }),
+      probeUrlImpl: async (url) => {
+        if ((url.includes('youtube.com') || url.includes('discord.com')) && spawnedArgs.length > 0) {
+          return { ok: true, code: 200, body: '', latencyMs: 35 };
+        }
+        if (url.includes('youtube.com') || url.includes('discord.com')) {
+          return { ok: false, code: 0, body: '', latencyMs: 2500 };
+        }
+        return { ok: true, code: 200, body: 'loc=DE\n', latencyMs: 25 };
+      },
+      getYtimgHostsStatusImpl: () => ({ ok: true, active: false, ip: null, domains: [] }),
+      getSystemDnsStatusImpl: async () => ({ supported: true, adapters: [], activePresetId: 'auto', activeServers: [] }),
+    });
+
+    assert.equal(spawnedArgs.length, 1);
+    assert.equal(killed >= 1, true);
+    assert.equal(installerFix.recommendedStrategy, 'general.bat');
+    assert.equal(createStore(path.join(userDataDir, 'config.json'), {}).load().manual, 'general.bat');
+
+    const stages = [];
+    const pipelineRes = await runInstallPipeline({
+      payloadDir,
+      installDir,
+      userDataDir,
+      selectedReleases: ['2.0.0'],
+      createDesktopShortcut: false,
+      createStartMenuShortcut: false,
+      enableAutostart: false,
+      enableAutoFix: true,
+      platform: 'darwin',
+      downloadReleaseImpl: async () => ({
+        version: '2.0.0',
+        executable: 'winws2.exe',
+        path: bundleDir,
+        strategies: ['general.bat'],
+      }),
+      runAutoFixImpl: async (opts) => {
+        assert.equal(opts.mode, 'installer');
+        assert.equal(opts.populateStarterDomains, true);
+        opts.onProgress({ stepIndex: 2, totalSteps: 5, message: 'Тест шага' });
+        return {
+          ok: true,
+          summary: 'Автоматически исправлено проблем: 2',
+          recommendedStrategy: 'general (ALT).bat',
+          appliedYtimgIp: '142.251.144.4',
+          appliedDnsPresetId: 'xbox-dns',
+          steps: [],
+        };
+      },
+      onProgress: (ev) => stages.push(ev.stage),
+    });
+
+    assert.equal(pipelineRes.ok, true);
+    assert.equal(stages.includes('verifying'), true);
+    assert.equal(pipelineRes.autoFix.recommendedStrategy, 'general (ALT).bat');
+    assert.equal(pipelineRes.autoFix.appliedDnsPresetId, 'xbox-dns');
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+    fs.rmSync(payloadDir, { recursive: true, force: true });
+    fs.rmSync(installDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
 });

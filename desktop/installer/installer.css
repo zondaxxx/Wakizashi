@@ -589,6 +589,8 @@ input {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
 }
 
 .summary-row {
