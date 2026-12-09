@@ -6,6 +6,11 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { VERSION, openBundle } = require('./engine.cjs');
+const {
+  resolveGithubLatestRelease,
+  curlDownloadFileWin32,
+  formatNetworkError,
+} = require('./github-http.cjs');
 
 const RELEASE_CATALOG = Object.freeze([
   Object.freeze({
@@ -127,13 +132,15 @@ async function downloadFlowsealRelease({
   version = VERSION,
   destDir,
   fetchImpl = global.fetch,
+  useFallback = fetchImpl === global.fetch,
   platform = process.platform,
   env = process.env,
+  execFileImpl,
   expectedSha256,
   onProgress,
   signal,
 }) {
-  if (typeof fetchImpl !== 'function') {
+  if (typeof fetchImpl !== 'function' && !(useFallback && platform === 'win32')) {
     throw new Error('HTTP-клиент недоступен в этой среде.');
   }
   if (!destDir) {
@@ -156,45 +163,75 @@ async function downloadFlowsealRelease({
 
   try {
     report({ stage: 'downloading', received: 0, total: 0, percent: 0 });
-    const response = await fetchImpl(spec.url, {
-      redirect: 'follow',
-      signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Ошибка загрузки GitHub (HTTP ${response.status}).`);
-    }
-
-    const total = Number(response.headers.get('content-length')) || 0;
-    const hash = crypto.createHash('sha256');
-    const out = fs.createWriteStream(tmpZip);
+    let digest = '';
     let received = 0;
+    let downloadedViaFetch = false;
 
-    try {
-      const reader = response.body.getReader();
-      while (true) {
-        if (signal && signal.aborted) {
-          throw new Error('Загрузка отменена.');
+    if (typeof fetchImpl === 'function') {
+      try {
+        const response = await fetchImpl(spec.url, {
+          redirect: 'follow',
+          signal,
+        });
+        if (!response.ok) {
+          throw new Error(`Ошибка загрузки GitHub (HTTP ${response.status}).`);
         }
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        hash.update(buf);
-        received += buf.length;
-        if (!out.write(buf)) {
-          await new Promise((resolve) => out.once('drain', resolve));
+
+        const total = Number(response.headers.get('content-length')) || 0;
+        const hash = crypto.createHash('sha256');
+        const out = fs.createWriteStream(tmpZip);
+
+        try {
+          const reader = response.body.getReader();
+          while (true) {
+            if (signal && signal.aborted) {
+              throw new Error('Загрузка отменена.');
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            const buf = Buffer.from(value);
+            hash.update(buf);
+            received += buf.length;
+            if (!out.write(buf)) {
+              await new Promise((resolve) => out.once('drain', resolve));
+            }
+            const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+            report({ stage: 'downloading', received, total, percent });
+          }
+          await new Promise((resolve, reject) => {
+            out.end((err) => (err ? reject(err) : resolve()));
+          });
+        } catch (err) {
+          out.destroy();
+          throw err;
         }
-        const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
-        report({ stage: 'downloading', received, total, percent });
+
+        digest = hash.digest('hex').toLowerCase();
+        downloadedViaFetch = true;
+      } catch (err) {
+        fs.rmSync(tmpZip, { force: true });
+        if (!useFallback || platform !== 'win32' || (signal && signal.aborted)) {
+          throw new Error(formatNetworkError(err, 'Ошибка загрузки Flowseal с GitHub.'));
+        }
       }
-      await new Promise((resolve, reject) => {
-        out.end((err) => (err ? reject(err) : resolve()));
-      });
-    } catch (err) {
-      out.destroy();
-      throw err;
     }
 
-    const digest = hash.digest('hex').toLowerCase();
+    if (!downloadedViaFetch) {
+      if (useFallback && platform === 'win32') {
+        await curlDownloadFileWin32(spec.url, tmpZip, { env, execFileImpl, signal });
+        const hash = crypto.createHash('sha256');
+        await new Promise((resolve, reject) => {
+          const s = fs.createReadStream(tmpZip);
+          s.on('data', (c) => hash.update(c));
+          s.on('end', resolve);
+          s.on('error', reject);
+        });
+        digest = hash.digest('hex').toLowerCase();
+        received = fs.statSync(tmpZip).size;
+      } else {
+        throw new Error('Не удалось загрузить релиз Flowseal.');
+      }
+    }
     if (digest !== shaToVerify) {
       throw new Error('Контрольная сумма SHA-256 архива не совпала. Установка прервана.');
     }
@@ -282,60 +319,42 @@ function listInstalledReleases(baseDir) {
   });
 }
 
-async function checkFlowsealLatest({ fetchImpl = global.fetch, signal, timeoutMs = 15000 } = {}) {
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('HTTP-клиент недоступен в этой среде.');
-  }
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  }
-  const timer =
-    timeoutMs > 0
-      ? setTimeout(() => {
-          controller.abort();
-        }, timeoutMs)
-      : null;
-
-  try {
-    const response = await fetchImpl(LATEST_API_URL, {
-      headers: {
-        'User-Agent': 'Wakizashi',
-        Accept: 'application/vnd.github+json',
-      },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Ошибка проверки GitHub (HTTP ${response.status}).`);
-    }
-    const data = await response.json();
-    const latestTag = String(data.tag_name || '').trim();
-    const normalized = latestTag.replace(/^v/i, '');
-    const isUpToDate = normalized === VERSION;
-    return {
-      supportedVersion: VERSION,
-      latestTag: latestTag || VERSION,
-      publishedAt: data.published_at || '',
-      htmlUrl: data.html_url || '',
-      isUpToDate,
-      note: isUpToDate
-        ? `Установлена актуальная поддерживаемая ветка Flowseal ${VERSION}.`
-        : `Доступен релиз ${latestTag}. Встроенный парсер проверен для ${VERSION}; обновление может требовать проверки совместимости.`,
-    };
-  } catch (err) {
-    if (controller.signal.aborted && (!signal || !signal.aborted)) {
-      throw new Error('Истекло время ожидания ответа GitHub.');
-    }
-    throw err;
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
-  }
+async function checkFlowsealLatest({
+  fetchImpl = global.fetch,
+  useFallback = fetchImpl === global.fetch,
+  signal,
+  timeoutMs = 15000,
+  platform = process.platform,
+  env = process.env,
+  execFileImpl,
+} = {}) {
+  const resolved = await resolveGithubLatestRelease({
+    owner: 'Flowseal',
+    repo: 'zapret-discord-youtube',
+    fetchImpl,
+    useFallback,
+    timeoutMs,
+    signal,
+    platform,
+    env,
+    execFileImpl,
+  });
+  const data = resolved.data || {};
+  const latestTag = String(data.tag_name || '').trim();
+  const normalized = latestTag.replace(/^v/i, '');
+  const isUpToDate = normalized === VERSION;
+  return {
+    supportedVersion: VERSION,
+    latestTag: latestTag || VERSION,
+    publishedAt: data.published_at || '',
+    htmlUrl:
+      data.html_url ||
+      `https://github.com/Flowseal/zapret-discord-youtube/releases/tag/${encodeURIComponent(latestTag || VERSION)}`,
+    isUpToDate,
+    note: isUpToDate
+      ? `Установлена актуальная поддерживаемая ветка Flowseal ${VERSION}.`
+      : `Доступен релиз ${latestTag}. Встроенный парсер проверен для ${VERSION}; обновление может требовать проверки совместимости.`,
+  };
 }
 
 module.exports = {

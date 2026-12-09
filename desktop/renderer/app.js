@@ -27,7 +27,7 @@
 
   const state = {
     platform: 'win32',
-    appVersion: '1.3.0',
+    appVersion: '1.4.0',
     version: '2.0.0',
     domainPresets: { categories: [], include: [], exclude: [], starterIds: [] },
     presetCategory: 'all',
@@ -86,6 +86,29 @@
     compactMode: false,
     autotestMode: 'fast',
     youtubeWsMode: 'ws-disorder',
+    discordVoiceBoost: true,
+    tgProxyEnabled: true,
+    tgProxyPort: 1443,
+    tgProxySecret: '',
+    tgProxy: {
+      running: false,
+      host: '127.0.0.1',
+      port: 1443,
+      activeConnections: 0,
+      totalConnections: 0,
+      wsConnections: 0,
+      tcpFallbackConnections: 0,
+      proxyUrl: '127.0.0.1:1443',
+      tgDeepLink: 'tg://proxy?server=127.0.0.1&port=1443',
+    },
+    tgProxyBusy: false,
+    tgProbeResult: null,
+    aiHostsStatus: { ok: true, present: false, gatewayIp: null, aiCount: 0, telegramCount: 0, discordCount: 0 },
+    aiHostsBusy: false,
+    ipset: { mode: 'none', lines: 1, hasBackup: false },
+    ipsetBusy: false,
+    discordCacheBusy: false,
+    discordCacheNotice: null,
     folder: '',
     folderStatus: null,
     isElevated: false,
@@ -105,6 +128,7 @@
     restarts: 0,
     downloadState: null,
     updateCheck: null,
+    flowsealUpdateBusy: false,
     appUpdateCheck: null,
     appUpdateBusy: false,
     appUpdateProgress: null,
@@ -2170,29 +2194,76 @@
       }
     };
 
+    const aiHs = state.aiHostsStatus || {};
+    const tgSt = state.tgProxy || {};
+
+    const handleApplyAiHosts = async () => {
+      if (state.aiHostsBusy || typeof api.applyAiHostsFix !== 'function') return;
+      state.aiHostsBusy = true;
+      render();
+      try {
+        const res = await api.applyAiHostsFix({
+          includeAi: true,
+          includeTelegram: true,
+          includeDiscord: true,
+        });
+        if (res && res.ok) {
+          if (res.status) state.aiHostsStatus = res.status;
+          showToast(
+            res.gatewayIp
+              ? `Hosts обновлён: ИИ (${res.gatewayIp}) + Telegram/Discord`
+              : 'Hosts обновлён для Telegram/Discord'
+          );
+        } else if (res && res.error) {
+          showToast(res.error, 'warn');
+        }
+      } finally {
+        state.aiHostsBusy = false;
+        render();
+      }
+    };
+
+    const handleClearAiHosts = async () => {
+      if (state.aiHostsBusy || typeof api.clearAiHostsFix !== 'function') return;
+      state.aiHostsBusy = true;
+      render();
+      try {
+        const res = await api.clearAiHostsFix();
+        if (res && res.ok) {
+          if (res.status) state.aiHostsStatus = res.status;
+          showToast('Записи ИИ и Telegram удалены из hosts');
+        } else if (res && res.error) {
+          showToast(res.error, 'warn');
+        }
+      } finally {
+        state.aiHostsBusy = false;
+        render();
+      }
+    };
+
     const dnsCard = el(
       'section',
       { className: 'card' },
       el(
         'div',
         { className: 'panel-header' },
-        el('h3', { className: 'section-heading' }, 'DNS для нейросетей и геоблоков (Xbox DNS / Comss)'),
+        el('h3', { className: 'section-heading' }, 'Нейросети и Telegram (Malw DNS + Hosts гео-шлюз)'),
         el(
           'span',
           {
             className: `badge ${
-              dnsSt.activePresetId === 'xbox-dns' || dnsSt.activePresetId === 'comss-dns'
+              dnsSt.activePresetId === 'malw-dns' || dnsSt.activePresetId === 'comss-dns' || aiHs.present
                 ? 'badge-mint'
                 : 'badge-info'
             }`,
           },
-          dnsBadgeText
+          aiHs.present && aiHs.gatewayIp ? `Hosts · ${aiHs.gatewayIp}` : dnsBadgeText
         )
       ),
       el(
         'p',
         { className: 'section-desc' },
-        'Xbox DNS (176.99.11.77 / 80.78.247.254) и Comss.one DNS открывают ChatGPT, Claude, Gemini, Copilot, Notion и Xbox/PS без VPN. Применяется только к Ethernet / Wi-Fi (VPN-адаптеры не затрагиваются).'
+        'Malw AI DNS (164.5.224.81 / 179.254.166.171) и Comss.one DNS открывают ChatGPT, Claude, Gemini, Copilot и Grok без VPN. Запись в системный hosts дополнительно обходит DoH браузера и DNS-спуфинг провайдера для ИИ и Telegram.'
       ),
       el(
         'div',
@@ -2273,7 +2344,7 @@
           type: 'text',
           className: 'input',
           value: state.dnsCustomPrimary,
-          placeholder: 'Основной DNS (например 176.99.11.77)',
+          placeholder: 'Основной DNS (например 164.5.224.81)',
           disabled: state.dnsBusy || !dnsSt.supported,
           onInput: (e) => {
             state.dnsCustomPrimary = e.target.value;
@@ -2303,7 +2374,166 @@
           },
           'Применить свой DNS'
         )
+      ),
+      el('div', { className: 'status-divider' }),
+      el(
+        'div',
+        { className: 'field-row' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary tactile',
+            disabled: state.aiHostsBusy,
+            onClick: () => void handleApplyAiHosts(),
+          },
+          state.aiHostsBusy
+            ? 'Проверка и запись…'
+            : aiHs.present
+            ? 'Обновить гео-шлюз ИИ + Telegram в hosts'
+            : 'Прописать ИИ + Telegram в hosts (обход DoH)'
+        ),
+        aiHs.present &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-ghost tactile',
+              disabled: state.aiHostsBusy,
+              onClick: () => void handleClearAiHosts(),
+            },
+            'Убрать ИИ/Telegram из hosts'
+          )
+      ),
+      el(
+        'p',
+        { className: 'hint' },
+        aiHs.present
+          ? `В hosts активно: ИИ (${aiHs.aiCount || 0} доменов${aiHs.gatewayIp ? ` -> ${aiHs.gatewayIp}` : ''}), Telegram (${aiHs.telegramCount || 0}), Discord (${aiHs.discordCount || 0}).`
+          : 'Если браузер пишет «недоступно в этом регионе» даже с DNS — нажмите «Прописать ИИ + Telegram в hosts»: это обойдёт встроенный DoH Chrome/Edge/Firefox.'
       )
+    );
+
+    const tgProxyCard = el(
+      'section',
+      { className: 'card' },
+      el(
+        'div',
+        { className: 'panel-header' },
+        el('h3', { className: 'section-heading' }, 'Telegram · Встроенный WebSocket прокси (MTProto)'),
+        el(
+          'span',
+          { className: `badge ${tgSt.running ? 'badge-mint' : 'badge-warn'}` },
+          tgSt.running ? `Активен · ${tgSt.proxyUrl || '127.0.0.1:1443'}` : 'Выключен'
+        )
+      ),
+      el(
+        'p',
+        { className: 'section-desc' },
+        'Туннелирует трафик Telegram Desktop через WebSocket (kws*.web.telegram.org) в обход блокировки и замедления ТСПУ, работает независимо от WinDivert.'
+      ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'toggle-title' }, 'Локальный Telegram WS-прокси'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            tgSt.running
+              ? `Адрес: ${tgSt.proxyUrl || '127.0.0.1:1443'} · Активных: ${tgSt.activeConnections || 0} · WS: ${tgSt.wsConnections || 0} · TCP-резерв: ${tgSt.tcpFallbackConnections || 0}`
+              : 'Включите прокси и подключите в Telegram Desktop в один клик'
+          )
+        ),
+        makeSwitch(Boolean(tgSt.running), state.tgProxyBusy, async () => {
+          if (state.tgProxyBusy || typeof api.toggleTgProxy !== 'function') return;
+          state.tgProxyBusy = true;
+          render();
+          try {
+            const res = await api.toggleTgProxy({
+              enabled: !tgSt.running,
+              port: state.tgProxyPort || 1443,
+              secret: state.tgProxySecret || '',
+            });
+            if (res && res.status) state.tgProxy = res.status;
+            if (res && !res.ok && res.error) showToast(res.error, 'warn');
+          } finally {
+            state.tgProxyBusy = false;
+            render();
+          }
+        })
+      ),
+      el(
+        'div',
+        { className: 'field-row' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary tactile',
+            disabled: state.tgProxyBusy,
+            onClick: async () => {
+              if (typeof api.openTgProxyInTelegram !== 'function') return;
+              const res = await api.openTgProxyInTelegram();
+              if (res && res.status) state.tgProxy = res.status;
+              if (res && res.ok) {
+                showToast('Ссылка tg:// открыта и скопирована в буфер');
+              } else if (res && res.error) {
+                showToast(res.error, 'warn');
+              }
+              render();
+            },
+          },
+          'Подключить в Telegram 1 кликом'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary tactile',
+            onClick: async () => {
+              const link = tgSt.tgDeepLink || `tg://proxy?server=127.0.0.1&port=${state.tgProxyPort || 1443}`;
+              try {
+                await navigator.clipboard.writeText(link);
+                showToast('Ссылка tg://proxy скопирована');
+              } catch {
+                showToast(link);
+              }
+            },
+          },
+          'Скопировать tg://proxy'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
+            disabled: state.tgProxyBusy,
+            onClick: async () => {
+              if (typeof api.probeTgProxy !== 'function') return;
+              state.tgProxyBusy = true;
+              render();
+              try {
+                state.tgProbeResult = await api.probeTgProxy();
+              } finally {
+                state.tgProxyBusy = false;
+                render();
+              }
+            },
+          },
+          state.tgProxyBusy ? 'Проверка…' : 'Проверить шлюзы WS'
+        )
+      ),
+      state.tgProbeResult &&
+        el(
+          'p',
+          { className: 'hint' },
+          state.tgProbeResult.ok
+            ? `Шлюзы Telegram WebSocket отвечают за ${state.tgProbeResult.latencyMs ?? '—'} мс`
+            : state.tgProbeResult.error || 'Шлюзы WebSocket не ответили'
+        )
     );
 
     return el(
@@ -2323,7 +2553,8 @@
       gameCard,
       manualCard,
       listsCard,
-      dnsCard
+      dnsCard,
+      tgProxyCard
     );
   }
 
@@ -2612,8 +2843,44 @@
             },
           },
           state.resetBusy ? 'Сброс…' : 'Сброс WinDivert и DNS'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost tactile',
+            disabled: state.discordCacheBusy || state.autoFixBusy,
+            onClick: async () => {
+              if (typeof api.clearDiscordCache !== 'function') return;
+              state.discordCacheBusy = true;
+              state.discordCacheNotice = null;
+              render();
+              try {
+                const res = await api.clearDiscordCache();
+                if (res && res.ok) {
+                  state.discordCacheNotice = { ok: true, text: res.summary };
+                  showToast('Кэш Discord очищен');
+                } else {
+                  state.discordCacheNotice = {
+                    ok: false,
+                    text: res?.error || 'Не удалось очистить кэш Discord.',
+                  };
+                }
+              } finally {
+                state.discordCacheBusy = false;
+                render();
+              }
+            },
+          },
+          state.discordCacheBusy ? 'Очистка Discord…' : 'Сбросить RTC-кэш Discord'
         )
       ),
+      state.discordCacheNotice &&
+        el(
+          'div',
+          { className: `status-pill ${state.discordCacheNotice.ok ? 'ok' : 'warn'}` },
+          state.discordCacheNotice.text
+        ),
       state.autoFixBusy &&
         state.autoFixProgress &&
         el(
@@ -2631,7 +2898,7 @@
                     12,
                     Math.round(
                       ((state.autoFixProgress.stepIndex + 1) /
-                        Math.max(1, state.autoFixProgress.totalSteps || 5)) *
+                        Math.max(1, state.autoFixProgress.totalSteps || 6)) *
                         100
                     )
                   )
@@ -2643,7 +2910,7 @@
             'div',
             { className: 'progress-caption' },
             `Шаг ${(state.autoFixProgress.stepIndex || 0) + 1} из ${
-              state.autoFixProgress.totalSteps || 5
+              state.autoFixProgress.totalSteps || 6
             }: ${state.autoFixProgress.message || ''}`
           )
         ),
@@ -3191,6 +3458,76 @@
         el(
           'div',
           null,
+          el('div', { className: 'toggle-title' }, 'Усиленный режим Discord Voice (RTC 50000–65535 + DTLS)'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            'Расширяет UDP-диапазон до 3478,19294–19344,50000–65535 и добавляет desync DTLS-пакетов от ошибки «не установлен маршрут»'
+          )
+        ),
+        makeSwitch(state.discordVoiceBoost !== false, isBusy(), () => {
+          void persistConfig({ discordVoiceBoost: state.discordVoiceBoost === false });
+          render();
+        })
+      ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'toggle-title' }, 'Режим IPSet (lists\\ipset-all.txt)'),
+          el(
+            'div',
+            { className: 'toggle-desc' },
+            'Помогает для голосовых серверов Discord и заблокированных IP: «any» пропускает любые не исключённые подсети'
+          )
+        ),
+        el(
+          'div',
+          { className: 'seg-group' },
+          [
+            { id: 'none', label: 'Только домены' },
+            { id: 'loaded', label: 'База IP' },
+            { id: 'any', label: 'Весь (any)' },
+          ].map((m) =>
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `seg-btn${(state.ipset?.mode || 'none') === m.id ? ' active' : ''}`,
+                disabled: state.ipsetBusy || !state.folder,
+                onClick: async () => {
+                  if (typeof api.setIpsetMode !== 'function') return;
+                  state.ipsetBusy = true;
+                  render();
+                  try {
+                    const res = await api.setIpsetMode(m.id);
+                    if (res && res.ok) {
+                      state.ipset = { ...state.ipset, mode: res.mode, lines: res.lines };
+                      showToast(`Режим IPSet: ${m.label}`);
+                    } else if (res && res.message) {
+                      showToast(res.message, 'warn');
+                    } else if (res && res.error) {
+                      showToast(res.error, 'warn');
+                    }
+                  } finally {
+                    state.ipsetBusy = false;
+                    render();
+                  }
+                },
+              },
+              m.label
+            )
+          )
+        )
+      ),
+      el(
+        'div',
+        { className: 'toggle-row' },
+        el(
+          'div',
+          null,
           el('div', { className: 'toggle-title' }, 'Автоперезапуск при падении winws / winws2'),
           el(
             'div',
@@ -3317,13 +3654,40 @@
           {
             type: 'button',
             className: 'btn btn-ghost tactile',
+            disabled: state.flowsealUpdateBusy,
             onClick: async () => {
-              state.updateCheck = await api.checkUpdates();
+              state.flowsealUpdateBusy = true;
               render();
+              try {
+                state.updateCheck = await api.checkUpdates();
+                if (state.updateCheck && state.updateCheck.ok) {
+                  showToast(state.updateCheck.note || 'Проверка Flowseal завершена');
+                } else if (state.updateCheck && state.updateCheck.error) {
+                  showToast(state.updateCheck.error, 'warn');
+                }
+              } finally {
+                state.flowsealUpdateBusy = false;
+                render();
+              }
             },
           },
-          'Проверить обновления'
-        )
+          state.flowsealUpdateBusy ? 'Проверка…' : 'Проверить обновления'
+        ),
+        state.updateCheck &&
+          typeof api.openReleasePage === 'function' &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-ghost tactile',
+              onClick: () =>
+                void api.openReleasePage(
+                  state.updateCheck?.htmlUrl ||
+                    'https://github.com/Flowseal/zapret-discord-youtube/releases'
+                ),
+            },
+            'Открыть GitHub'
+          )
       ),
       folderPill,
       downloadBox,
@@ -3732,6 +4096,15 @@
               render();
               try {
                 state.appUpdateCheck = await api.checkAppUpdate();
+                if (state.appUpdateCheck && state.appUpdateCheck.ok) {
+                  showToast(
+                    state.appUpdateCheck.hasUpdate
+                      ? `Доступна Wakizashi v${state.appUpdateCheck.latestVersion}`
+                      : `Установлена актуальная версия v${state.appUpdateCheck.currentVersion}`
+                  );
+                } else if (state.appUpdateCheck && state.appUpdateCheck.error) {
+                  showToast(state.appUpdateCheck.error, 'warn');
+                }
               } finally {
                 state.appUpdateBusy = false;
                 render();
@@ -3740,6 +4113,20 @@
           },
           state.appUpdateBusy ? 'Проверка…' : 'Проверить обновления приложения'
         ),
+        upd &&
+          typeof api.openReleasePage === 'function' &&
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-ghost tactile',
+              onClick: () =>
+                void api.openReleasePage(
+                  upd.releaseUrl || 'https://github.com/zondaxxx/Wakizashi/releases'
+                ),
+            },
+            'Открыть на GitHub'
+          ),
         upd &&
           upd.ok &&
           upd.hasUpdate &&
@@ -4644,6 +5031,12 @@
     } else if (ev.type === 'dns' && ev.dnsStatus) {
       state.dnsStatus = ev.dnsStatus;
       if (state.page === 'profiles' && !state.compactMode) render();
+    } else if (ev.type === 'tgProxy' && ev.tgProxy) {
+      state.tgProxy = ev.tgProxy;
+      if (state.page === 'profiles' && !state.compactMode) render();
+    } else if (ev.type === 'aiHosts' && ev.aiHostsStatus) {
+      state.aiHostsStatus = ev.aiHostsStatus;
+      if (state.page === 'profiles' && !state.compactMode) render();
     } else if (ev.type === 'config' && ev.config) {
       Object.assign(state, ev.config);
       render();
@@ -4662,6 +5055,9 @@
     state.strategies = info.strategies || state.strategies;
     state.releases = Array.isArray(info.releases) ? info.releases : [];
     state.ytimgHostsStatus = info.ytimgHostsStatus || state.ytimgHostsStatus;
+    state.aiHostsStatus = info.aiHostsStatus || state.aiHostsStatus;
+    state.tgProxy = info.tgProxy || state.tgProxy;
+    state.ipset = info.ipset || state.ipset;
     state.profiles = info.profiles || state.profiles;
     state.isElevated = Boolean(info.isElevated);
     state.canElevate = Boolean(info.canElevate);
@@ -4675,6 +5071,12 @@
       state.manual = info.config.manual || state.manual;
       state.autotestMode = info.config.autotestMode || 'fast';
       state.youtubeWsMode = info.config.youtubeWsMode || 'ws-disorder';
+      state.discordVoiceBoost =
+        typeof info.config.discordVoiceBoost === 'boolean' ? info.config.discordVoiceBoost : true;
+      state.tgProxyEnabled =
+        typeof info.config.tgProxyEnabled === 'boolean' ? info.config.tgProxyEnabled : true;
+      state.tgProxyPort = info.config.tgProxyPort || 1443;
+      state.tgProxySecret = info.config.tgProxySecret || '';
       state.reducedMotion = Boolean(info.config.reducedMotion);
       state.minimizeToTray =
         typeof info.config.minimizeToTray === 'boolean' ? info.config.minimizeToTray : true;

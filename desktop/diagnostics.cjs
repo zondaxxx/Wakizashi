@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -111,6 +112,7 @@ const ENDPOINTS = Object.freeze([
   { id: 'googlevideo', label: 'googlevideo.com', url: 'https://redirector.googlevideo.com/' },
   { id: 'discord', label: 'discord.com', url: 'https://discord.com/' },
   { id: 'gateway', label: 'gateway.discord.gg', url: 'https://gateway.discord.gg/' },
+  { id: 'telegram', label: 't.me (Telegram)', url: 'https://t.me/', auxiliary: true },
 ]);
 
 function redactPaths(text) {
@@ -419,10 +421,68 @@ async function resetWinDivertAndNetwork({
   };
 }
 
+/** Kill Discord desktop app and clear its Chromium/RTC cache folders to unblock stuck RTC routes. */
+async function clearDiscordCache({
+  platform = process.platform,
+  env = process.env,
+  execFileImpl = execFile,
+  fsImpl = fs,
+} = {}) {
+  if (platform !== 'win32') {
+    return {
+      ok: false,
+      clearedDirs: [],
+      error: 'Очистка кэша Discord поддерживается только в Windows.',
+    };
+  }
+  const sysRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+  const taskkillPath = path.win32.join(sysRoot, 'System32', 'taskkill.exe');
+  await execAsync(execFileImpl, taskkillPath, ['/F', '/IM', 'Discord.exe'], 4000);
+  await execAsync(execFileImpl, taskkillPath, ['/F', '/IM', 'DiscordPTB.exe'], 3000);
+  await execAsync(execFileImpl, taskkillPath, ['/F', '/IM', 'DiscordCanary.exe'], 3000);
+
+  const appData = env.APPDATA || env.AppData || '';
+  if (!appData) {
+    return {
+      ok: false,
+      clearedDirs: [],
+      error: 'Не найдена папка %APPDATA% для очистки кэша Discord.',
+    };
+  }
+
+  const pathApi = platform === 'win32' && !String(appData).startsWith('/') ? path.win32 : path;
+  const cacheTargets = ['Cache', 'Code Cache', 'GPUCache', 'Network'];
+  const variants = ['discord', 'discordptb', 'discordcanary'];
+  const clearedDirs = [];
+  for (const variant of variants) {
+    const baseDir = pathApi.join(appData, variant);
+    if (!fsImpl.existsSync(baseDir)) continue;
+    for (const sub of cacheTargets) {
+      const target = pathApi.join(baseDir, sub);
+      if (!fsImpl.existsSync(target)) continue;
+      try {
+        fsImpl.rmSync(target, { recursive: true, force: true });
+        clearedDirs.push(target);
+      } catch {
+        // skip locked entry
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    clearedDirs,
+    summary:
+      clearedDirs.length > 0
+        ? `Discord закрыт, очищены папки кэша (${clearedDirs.length}). Откройте Discord заново.`
+        : 'Discord остановлен, кэш уже пуст или не найден.',
+  };
+}
+
 function formatDiagnosticReport({
   platform = process.platform,
   osRelease = os.release(),
-  appVersion = '1.3.0',
+  appVersion = '1.4.0',
   flowsealVersion = '2.0.0',
   config = {},
   snapshot = {},
@@ -484,6 +544,7 @@ module.exports = {
   redactPaths,
   probeStunUdp,
   resetWinDivertAndNetwork,
+  clearDiscordCache,
   runHealthCheck,
   formatDiagnosticReport,
 };

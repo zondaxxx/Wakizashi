@@ -1958,7 +1958,8 @@ test('domain presets toggle idempotently while preserving user comments', () => 
   assert.equal(DOMAIN_PRESET_CATEGORIES.length, 6);
   assert.equal(INCLUDE_DOMAIN_PRESETS.length >= 25, true);
   assert.equal(EXCLUDE_DOMAIN_PRESETS.length >= 3, true);
-  assert.equal(STARTER_RF_PRESET_IDS.includes('openai'), true);
+  assert.equal(STARTER_RF_PRESET_IDS.includes('telegram'), true);
+  assert.equal(STARTER_RF_PRESET_IDS.includes('openai'), false);
 
   for (const catId of ['ai', 'social', 'media', 'games', 'dev']) {
     assert.equal(INCLUDE_DOMAIN_PRESETS.some((p) => p.category === catId), true);
@@ -2105,17 +2106,17 @@ test('store sanitizes vpnAutoPause, autoFallback, and fallbackStrategies', () =>
   }
 });
 
-test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Windows DNS', async () => {
-  const xbox = DNS_PRESETS.find((p) => p.id === 'xbox-dns');
-  assert.ok(xbox);
-  assert.deepEqual([...xbox.servers], ['176.99.11.77', '80.78.247.254']);
+test('dns-presets includes Malw AI DNS, probes UDP/53 safely, and applies/resets Windows DNS', async () => {
+  const malw = DNS_PRESETS.find((p) => p.id === 'malw-dns');
+  assert.ok(malw);
+  assert.deepEqual([...malw.servers], ['164.5.224.81', '179.254.166.171']);
 
   const q = buildDnsQueryPacket('openai.com', Buffer.from([0x12, 0x34]));
   assert.equal(q.readUInt16BE(0), 0x1234);
   assert.equal(q.readUInt16BE(2), 0x0100);
 
   assert.equal(matchDnsPreset([]), 'auto');
-  assert.equal(matchDnsPreset(['176.99.11.77', '80.78.247.254']), 'xbox-dns');
+  assert.equal(matchDnsPreset(['164.5.224.81', '179.254.166.171']), 'malw-dns');
   assert.equal(matchDnsPreset(['212.109.221.20']), 'comss-dns');
   assert.equal(matchDnsPreset(['9.9.9.9']), 'custom');
 
@@ -2126,7 +2127,7 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
       sock.close = () => {};
       sock.send = (packet, port, host, cb) => {
         assert.equal(port, 53);
-        assert.equal(host, '176.99.11.77');
+        assert.equal(host, '164.5.224.81');
         cb(null);
         setTimeout(() => {
           const wrongResp = Buffer.alloc(12);
@@ -2143,14 +2144,14 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
       return sock;
     },
   };
-  const probed = await probeDnsServer('176.99.11.77', { timeoutMs: 300, dgramImpl: fakeDgram });
+  const probed = await probeDnsServer('164.5.224.81', { timeoutMs: 300, dgramImpl: fakeDgram });
   assert.equal(probed.ok, true);
-  assert.equal(probed.ip, '176.99.11.77');
+  assert.equal(probed.ip, '164.5.224.81');
 
   // Physical vs VPN/tunnel filtering
   const parsedAdapters = parseDnsAdaptersJson(
     JSON.stringify([
-      { InterfaceIndex: 5, Name: 'Ethernet', InterfaceDescription: 'Realtek PCIe', Servers: ['176.99.11.77', '80.78.247.254'] },
+      { InterfaceIndex: 5, Name: 'Ethernet', InterfaceDescription: 'Realtek PCIe', Servers: ['164.5.224.81', '179.254.166.171'] },
       { InterfaceIndex: 9, Name: 'Happ', InterfaceDescription: 'Wintun Userspace Tunnel', Servers: ['10.0.0.1'] },
       { InterfaceIndex: 12, Name: 'vEthernet (WSL)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter', Servers: [] },
     ])
@@ -2161,7 +2162,7 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
   const darwinSt = await getSystemDnsStatus({ platform: 'darwin' });
   assert.equal(darwinSt.supported, false);
 
-  const darwinApply = await applySystemDns({ presetId: 'xbox-dns', platform: 'darwin' });
+  const darwinApply = await applySystemDns({ presetId: 'malw-dns', platform: 'darwin' });
   assert.equal(darwinApply.ok, false);
 
   const invalidCustom = await applySystemDns({ presetId: 'custom', customServers: ['not-an-ip'], platform: 'win32' });
@@ -2190,8 +2191,9 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
 
   const applied = await applySystemDns({ presetId: 'xbox-dns', platform: 'win32', execFileImpl: fakeExec });
   assert.equal(applied.ok, true);
-  assert.deepEqual(applied.servers, ['176.99.11.77', '80.78.247.254']);
-  assert.equal(applied.status.activePresetId, 'xbox-dns');
+  assert.equal(applied.presetId, 'malw-dns');
+  assert.deepEqual(applied.servers, ['164.5.224.81', '179.254.166.171']);
+  assert.equal(applied.status.activePresetId, 'malw-dns');
   assert.equal(ranPs.some((r) => r.cmd.endsWith('ipconfig.exe') && r.args[0] === '/flushdns'), true);
 
   const reset = await applySystemDns({ presetId: 'auto', platform: 'win32', execFileImpl: fakeExec });
@@ -2200,7 +2202,7 @@ test('dns-presets includes Xbox DNS, probes UDP/53 safely, and applies/resets Wi
   assert.equal(reset.status.activePresetId, 'auto');
 
   const denied = await applySystemDns({
-    presetId: 'xbox-dns',
+    presetId: 'malw-dns',
     platform: 'win32',
     execFileImpl: (cmd, args, _opts, cb) => {
       if (cmd.endsWith('powershell.exe') && args.some((a) => a.includes('Get-NetAdapter'))) {
@@ -2341,7 +2343,7 @@ test('runAutoFix in app mode repairs hosts, starts strategy via autotest, popula
       }),
       probeAllDnsPresetsImpl: async () => ({
         results: {
-          'xbox-dns': { ok: true, latencyMs: 18 },
+          'malw-dns': { ok: true, latencyMs: 18 },
           'comss-dns': { ok: true, latencyMs: 45 },
         },
       }),
@@ -2350,15 +2352,22 @@ test('runAutoFix in app mode repairs hosts, starts strategy via autotest, popula
         return {
           ok: true,
           presetId,
-          servers: ['176.99.11.77', '80.78.247.254'],
+          servers: ['164.5.224.81', '179.254.166.171'],
           status: {
             supported: true,
             adapters: [{ interfaceIndex: 5, name: 'Ethernet' }],
             activePresetId: presetId,
-            activeServers: ['176.99.11.77', '80.78.247.254'],
+            activeServers: ['164.5.224.81', '179.254.166.171'],
           },
         };
       },
+      getAiHostsStatusImpl: () => ({ ok: true, present: false, gatewayIp: null }),
+      applyAiHostsFixImpl: async () => ({
+        ok: true,
+        gatewayIp: '48.102.233.174',
+        status: { ok: true, present: true, gatewayIp: '48.102.233.174' },
+      }),
+      probeTelegramWsImpl: async () => ({ ok: true, latencyMs: 19 }),
     });
 
     assert.equal(res.ok, true);
@@ -2367,10 +2376,10 @@ test('runAutoFix in app mode repairs hosts, starts strategy via autotest, popula
     assert.equal(startedOpts.strategy, 'general (ALT).bat');
     assert.deepEqual(startedOpts.fallbackStrategies, ['general.bat']);
     assert.deepEqual(hostsApplied, ['142.251.144.4']);
-    assert.deepEqual(dnsApplied, ['xbox-dns']);
+    assert.deepEqual(dnsApplied, ['malw-dns']);
     assert.equal(cmds.some((c) => c.cmd.endsWith('sc.exe') && c.args[0] === 'delete' && c.args[1] === 'WinDivert'), true);
     const lists = readUserLists(bundleDir);
-    assert.equal(lists.include.includes('openai.com'), true);
+    assert.equal(lists.include.includes('t.me'), true);
 
     // Must NOT overwrite non-auto custom static DNS
     const dnsManualRes = await runAutoFix({
@@ -2393,6 +2402,9 @@ test('runAutoFix in app mode repairs hosts, starts strategy via autotest, popula
         activePresetId: 'custom',
         activeServers: ['9.9.9.9'],
       }),
+      getAiHostsStatusImpl: () => ({ ok: true, present: false, gatewayIp: null }),
+      applyAiHostsFixImpl: async () => ({ ok: false }),
+      probeTelegramWsImpl: async () => ({ ok: true, latencyMs: 15 }),
       applySystemDnsImpl: async () => {
         throw new Error('Should not overwrite custom DNS');
       },
@@ -2454,6 +2466,9 @@ test('runAutoFix in installer mode selects strategy, kills temporary child, and 
       },
       getYtimgHostsStatusImpl: () => ({ ok: true, active: false, ip: null, domains: [] }),
       getSystemDnsStatusImpl: async () => ({ supported: true, adapters: [], activePresetId: 'auto', activeServers: [] }),
+      getAiHostsStatusImpl: () => ({ ok: true, present: false, gatewayIp: null }),
+      applyAiHostsFixImpl: async () => ({ ok: true, gatewayIp: '48.102.233.174', status: { ok: true, present: true } }),
+      probeTelegramWsImpl: async () => ({ ok: true, latencyMs: 14 }),
     });
 
     assert.equal(spawnedArgs.length, 1);
@@ -2487,7 +2502,7 @@ test('runAutoFix in installer mode selects strategy, kills temporary child, and 
           summary: 'Автоматически исправлено проблем: 2',
           recommendedStrategy: 'general (ALT).bat',
           appliedYtimgIp: '142.251.144.4',
-          appliedDnsPresetId: 'xbox-dns',
+          appliedDnsPresetId: 'malw-dns',
           steps: [],
         };
       },
@@ -2497,7 +2512,7 @@ test('runAutoFix in installer mode selects strategy, kills temporary child, and 
     assert.equal(pipelineRes.ok, true);
     assert.equal(stages.includes('verifying'), true);
     assert.equal(pipelineRes.autoFix.recommendedStrategy, 'general (ALT).bat');
-    assert.equal(pipelineRes.autoFix.appliedDnsPresetId, 'xbox-dns');
+    assert.equal(pipelineRes.autoFix.appliedDnsPresetId, 'malw-dns');
   } finally {
     fs.rmSync(bundleDir, { recursive: true, force: true });
     fs.rmSync(payloadDir, { recursive: true, force: true });

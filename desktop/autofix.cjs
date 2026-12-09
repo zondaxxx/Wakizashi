@@ -1,8 +1,14 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
-const { openBundle, readUserLists, writeUserLists } = require('./engine.cjs');
+const {
+  openBundle,
+  readUserLists,
+  writeUserLists,
+  ensureBundleRuntimeFiles,
+} = require('./engine.cjs');
 const { listInstalledReleases } = require('./downloader.cjs');
 const { scanConflicts } = require('./conflicts.cjs');
 const {
@@ -12,6 +18,7 @@ const {
 } = require('./domain-presets.cjs');
 const {
   DNS_PRESETS,
+  hasLegacyDeadDns,
   getSystemDnsStatus,
   probeAllDnsPresets,
   applySystemDns,
@@ -21,14 +28,20 @@ const {
   getYtimgHostsStatus,
   applyYtimgHostsFix,
 } = require('./ytimg-fix.cjs');
+const {
+  getAiHostsStatus,
+  applyAiHostsFix,
+} = require('./ai-unblock.cjs');
+const { probeTelegramWs } = require('./tg-ws-proxy.cjs');
 
 const INSTALLER_PRIORITY_STRATEGIES = [
   'general.bat',
   'general (ALT).bat',
   'general (ALT2).bat',
   'general (ALT3).bat',
-  'general (FAKE TLS AUTO).bat',
-  'general (SIMPLE FAKE).bat',
+  'general (ALT4).bat',
+  'general (ALT6).bat',
+  'general (EXP).bat',
 ];
 
 function checkAborted(signal) {
@@ -221,7 +234,7 @@ function pickInstallerCandidates(strategies) {
 }
 
 /**
- * Run automated 5-step diagnostics & repair pipeline for both the main desktop app
+ * Run automated 6-step diagnostics & repair pipeline for both the main desktop app
  * ('app' mode) and the custom Sakura installer ('installer' mode).
  */
 async function runAutoFix({
@@ -230,6 +243,7 @@ async function runAutoFix({
   profile = 'all',
   game = '',
   userDataDir = '',
+  tgProxyPort = 1443,
   isElevated = false,
   platform = process.platform,
   env = process.env,
@@ -239,6 +253,7 @@ async function runAutoFix({
   store = null,
   signal = null,
   onProgress = null,
+  fsImpl = fs,
   execFileImpl = execFile,
   spawnImpl = spawn,
   scanConflictsImpl = scanConflicts,
@@ -249,6 +264,9 @@ async function runAutoFix({
   getSystemDnsStatusImpl = getSystemDnsStatus,
   probeAllDnsPresetsImpl = probeAllDnsPresets,
   applySystemDnsImpl = applySystemDns,
+  getAiHostsStatusImpl = getAiHostsStatus,
+  applyAiHostsFixImpl = applyAiHostsFix,
+  probeTelegramWsImpl = probeTelegramWs,
   listInstalledReleasesImpl = listInstalledReleases,
 } = {}) {
   const probeUrl =
@@ -256,7 +274,7 @@ async function runAutoFix({
     ((url, opts = {}) =>
       probeCurlUrl(url, { platform, env, execFileImpl, ...opts }));
 
-  const totalSteps = 5;
+  const totalSteps = 6;
   const steps = [];
   let fixedCount = 0;
   let warnCount = 0;
@@ -302,6 +320,14 @@ async function runAutoFix({
   let cleanedWinDivert = false;
   let flushedDns = false;
   if (platform === 'win32' && isElevated) {
+    const netshPath = path.win32.join(sys32, 'netsh.exe');
+    await execAsync(
+      execFileImpl,
+      netshPath,
+      ['interface', 'tcp', 'set', 'global', 'timestamps=enabled'],
+      3000,
+      env
+    );
     const flushRes = await execAsync(execFileImpl, ipconfigPath, ['/flushdns'], 4000, env);
     flushedDns = flushRes.ok;
 
@@ -392,7 +418,33 @@ async function runAutoFix({
   }
 
   let domainsUpdated = false;
+  let pathMigrated = false;
+  if (activeBundle && platform === 'win32' && isElevated && /[^\x00-\x7f]/.test(activeBundle.root)) {
+    try {
+      const targetRoot = path.win32.join(
+        env.ProgramData || 'C:\\ProgramData',
+        'Wakizashi',
+        path.win32.basename(activeBundle.root)
+      );
+      fsImpl.mkdirSync(path.win32.dirname(targetRoot), { recursive: true });
+      fsImpl.cpSync(activeBundle.root, targetRoot, { recursive: true, force: true });
+      const migrated = openBundle(targetRoot);
+      activeBundle = migrated;
+      activeFolder = migrated.root;
+      pathMigrated = true;
+      if (store && typeof store.save === 'function') {
+        store.save({ folder: activeFolder });
+      }
+    } catch {
+      // keep existing bundle if ProgramData is unavailable
+    }
+  }
   if (activeBundle) {
+    try {
+      ensureBundleRuntimeFiles(activeBundle.root);
+    } catch {
+      // non-fatal
+    }
     try {
       const currentLists = readUserLists(activeBundle.root);
       const isIncludeEmpty = !String(currentLists.include || '').trim();
@@ -420,10 +472,11 @@ async function runAutoFix({
       'warn',
       'Пакет Flowseal не найден — откройте Настройки и скачайте Flowseal 2.0.0'
     );
-  } else if (bundleAutoActivated || domainsUpdated) {
+  } else if (bundleAutoActivated || domainsUpdated || pathMigrated) {
     const parts = [];
     if (bundleAutoActivated) parts.push(`активирован Flowseal ${activeBundle.version}`);
-    if (domainsUpdated) parts.push('добавлен стартовый набор доменов РФ (ИИ, соцсети, игры)');
+    if (pathMigrated) parts.push(`перенесён из кириллицы в ${activeBundle.root}`);
+    if (domainsUpdated) parts.push('обновлён стартовый набор доменов (Telegram, соцсети, игры)');
     pushStep('bundle', 'Пакет Flowseal и домены РФ', 'fixed', parts.join(' · '));
   } else {
     pushStep(
@@ -572,7 +625,7 @@ async function runAutoFix({
       checkAborted(signal);
       let child = null;
       try {
-        const args = activeBundle.args(strategyName, 'all', null, {});
+        const args = activeBundle.args(strategyName, 'all', null, { discordVoiceBoost: true });
         const exePath = path.join(activeBundle.binDir, activeBundle.executable);
         const childEnv = { ...env };
         delete childEnv.EXEDIR;
@@ -725,31 +778,43 @@ async function runAutoFix({
     }
   }
 
-  // ── Step 5: AI & Geo-unblock DNS (Xbox DNS / Comss DNS) ──
+  // ── Step 5: AI & Geo-unblock (Malw DNS + Hosts гео-шлюз) ──
   checkAborted(signal);
-  reportProgress(4, 'ai_dns', 'Проверка маршрута до нейросетей (ChatGPT / Claude) и DNS…');
+  reportProgress(4, 'ai_dns', 'Проверка маршрута до нейросетей (ChatGPT / Claude / Gemini)…');
   let appliedDnsPresetId = null;
   let dnsStatus = null;
+  let aiHostsStatus = null;
   try {
     dnsStatus = await getSystemDnsStatusImpl({ platform, env, execFileImpl });
   } catch {
     dnsStatus = { supported: false, adapters: [], activePresetId: 'auto', activeServers: [] };
   }
+  try {
+    aiHostsStatus = getAiHostsStatusImpl({ platform, env });
+  } catch {
+    aiHostsStatus = { ok: false, present: false, gatewayIp: null, aiCount: 0, telegramCount: 0 };
+  }
 
-  if (dnsStatus && (dnsStatus.activePresetId === 'xbox-dns' || dnsStatus.activePresetId === 'comss-dns')) {
-    const label = dnsStatus.activePresetId === 'xbox-dns' ? 'Xbox DNS' : 'Comss.one DNS';
+  const activeServers = Array.isArray(dnsStatus?.activeServers) ? dnsStatus.activeServers : [];
+  const hasDeadLegacyDns = hasLegacyDeadDns(activeServers);
+  const hasWorkingAiDns =
+    dnsStatus &&
+    (dnsStatus.activePresetId === 'malw-dns' || dnsStatus.activePresetId === 'comss-dns');
+
+  if (hasWorkingAiDns && aiHostsStatus && aiHostsStatus.present) {
+    const label = dnsStatus.activePresetId === 'malw-dns' ? 'Malw AI DNS' : 'Comss.one DNS';
     pushStep(
       'ai_dns',
-      'DNS для нейросетей (ChatGPT / Gemini)',
+      'Доступ к нейросетям и Telegram hosts',
       'ok',
-      `Уже активен ${label} (${(dnsStatus.activeServers || []).join(', ')})`
+      `Активен ${label} (${activeServers.join(', ')}) и hosts гео-шлюз (${aiHostsStatus.gatewayIp || 'OK'})`
     );
   } else if (platform !== 'win32') {
     pushStep(
       'ai_dns',
-      'DNS для нейросетей (ChatGPT / Gemini)',
+      'Доступ к нейросетям и Telegram hosts',
       'info',
-      'Переключение на Xbox DNS поддерживается только в Windows'
+      'Настройка Smart DNS и системного hosts поддерживается только в Windows'
     );
   } else {
     const trace = await probeUrl('https://chatgpt.com/cdn-cgi/trace', {
@@ -757,80 +822,150 @@ async function runAutoFix({
       timeoutMs: 5000,
     });
     const isGeoRestricted =
-      !trace.ok || /\bloc=(RU|BY)\b/i.test(String(trace.body || ''));
+      hasDeadLegacyDns ||
+      !trace.ok ||
+      /\bloc=(RU|BY)\b/i.test(String(trace.body || ''));
 
-    if (!isGeoRestricted) {
+    if (!isGeoRestricted && hasWorkingAiDns) {
       pushStep(
         'ai_dns',
-        'DNS для нейросетей (ChatGPT / Gemini)',
+        'Доступ к нейросетям и Telegram hosts',
         'ok',
-        'Маршрут до ChatGPT доступен без смены DNS'
+        'Маршрут до ChatGPT, Claude и Gemini доступен'
       );
     } else if (!enableAiDnsFix || !isElevated) {
       pushStep(
         'ai_dns',
-        'DNS для нейросетей (ChatGPT / Gemini)',
+        'Доступ к нейросетям и Telegram hosts',
         'warn',
-        'Обнаружен регион RU/BY — включите Xbox DNS (176.99.11.77) во вкладке «Профили» с правами администратора'
+        hasDeadLegacyDns
+          ? 'Обнаружен устаревший Xbox DNS (не работает в РФ) — замените его на Malw AI DNS во вкладке «Профили»'
+          : 'Обнаружен регион RU/BY — включите Malw AI DNS (164.5.224.81) и hosts гео-шлюз в «Профилях» с правами администратора'
       );
-    } else if (dnsStatus.activePresetId && dnsStatus.activePresetId !== 'auto') {
-      pushStep(
-        'ai_dns',
-        'DNS для нейросетей (ChatGPT / Gemini)',
-        'warn',
-        `Обнаружен регион RU/BY, но настроен ручной DNS (${(dnsStatus.activeServers || []).join(', ')}) — при необходимости выберите Xbox DNS в «Профилях»`
-      );
-    } else {
-      const dnsProbe = await probeAllDnsPresetsImpl().catch(() => ({ results: {} }));
-      const aiCandidates = ['xbox-dns', 'comss-dns']
-        .map((id) => ({
-          id,
-          preset: DNS_PRESETS.find((p) => p.id === id),
-          res: dnsProbe?.results?.[id] || null,
-        }))
-        .filter((x) => x.res && x.res.ok)
-        .sort((a, b) => (a.res.latencyMs ?? 9999) - (b.res.latencyMs ?? 9999));
-
-      const chosen = aiCandidates[0] || {
-        id: 'xbox-dns',
-        preset: DNS_PRESETS.find((p) => p.id === 'xbox-dns'),
-        res: null,
-      };
-
-      if (aiCandidates.length === 0) {
+    } else if (
+      !hasDeadLegacyDns &&
+      dnsStatus.activePresetId &&
+      dnsStatus.activePresetId !== 'auto' &&
+      !hasWorkingAiDns
+    ) {
+      const hostsRes = await applyAiHostsFixImpl({
+        includeAi: true,
+        includeTelegram: true,
+        includeDiscord: true,
+        platform,
+        env,
+        execFileImpl,
+      }).catch(() => ({ ok: false }));
+      if (hostsRes && hostsRes.ok && hostsRes.gatewayIp) {
+        if (hostsRes.status) aiHostsStatus = hostsRes.status;
         pushStep(
           'ai_dns',
-          'DNS для нейросетей (ChatGPT / Gemini)',
-          'warn',
-          'Xbox DNS и Comss.one DNS не ответили по UDP/53 — возможно провайдер перехватывает DNS'
+          'Доступ к нейросетям и Telegram hosts',
+          'fixed',
+          `Настроен гео-шлюз ИИ (${hostsRes.gatewayIp}) и анти-спуфинг Telegram в hosts (ручной DNS сохранён)`
         );
       } else {
-        const appliedDns = await applySystemDnsImpl({
-          presetId: chosen.id,
-          platform,
-          env,
-          execFileImpl,
-        });
-        if (appliedDns && appliedDns.ok) {
-          appliedDnsPresetId = chosen.id;
-          if (appliedDns.status) dnsStatus = appliedDns.status;
-          const shortLabel = chosen.id === 'xbox-dns' ? 'Xbox DNS' : 'Comss.one DNS';
-          pushStep(
-            'ai_dns',
-            'DNS для нейросетей (ChatGPT / Gemini)',
-            'fixed',
-            `Применён ${shortLabel} (${(appliedDns.servers || []).join(', ')}) для ChatGPT, Claude и Gemini`
-          );
-        } else {
-          pushStep(
-            'ai_dns',
-            'DNS для нейросетей (ChatGPT / Gemini)',
-            'warn',
-            (appliedDns && appliedDns.error) || 'Не удалось применить Xbox DNS'
-          );
+        pushStep(
+          'ai_dns',
+          'Доступ к нейросетям и Telegram hosts',
+          'warn',
+          `Обнаружен регион RU/BY, настроен ручной DNS (${activeServers.join(', ')}) — при необходимости выберите Malw AI DNS в «Профилях»`
+        );
+      }
+    } else {
+      let didDnsFix = false;
+      let dnsLabel = '';
+      if (!hasWorkingAiDns || hasDeadLegacyDns) {
+        const dnsProbe = await probeAllDnsPresetsImpl().catch(() => ({ results: {} }));
+        const aiCandidates = ['malw-dns', 'comss-dns']
+          .map((id) => ({
+            id,
+            preset: DNS_PRESETS.find((p) => p.id === id),
+            res: dnsProbe?.results?.[id] || null,
+          }))
+          .filter((x) => x.res && x.res.ok)
+          .sort((a, b) => (a.res.latencyMs ?? 9999) - (b.res.latencyMs ?? 9999));
+
+        const chosen = aiCandidates[0] || {
+          id: 'malw-dns',
+          preset: DNS_PRESETS.find((p) => p.id === 'malw-dns'),
+          res: null,
+        };
+
+        if (aiCandidates.length > 0) {
+          const appliedDns = await applySystemDnsImpl({
+            presetId: chosen.id,
+            platform,
+            env,
+            execFileImpl,
+          });
+          if (appliedDns && appliedDns.ok) {
+            appliedDnsPresetId = chosen.id;
+            if (appliedDns.status) dnsStatus = appliedDns.status;
+            didDnsFix = true;
+            dnsLabel = `${chosen.id === 'malw-dns' ? 'Malw AI DNS' : 'Comss.one DNS'} (${(appliedDns.servers || []).join(', ')})`;
+          }
         }
       }
+
+      const hostsRes = await applyAiHostsFixImpl({
+        includeAi: true,
+        includeTelegram: true,
+        includeDiscord: true,
+        platform,
+        env,
+        execFileImpl,
+      }).catch(() => ({ ok: false }));
+      if (hostsRes && hostsRes.ok && hostsRes.status) {
+        aiHostsStatus = hostsRes.status;
+      }
+
+      const hostsOk = Boolean(hostsRes && hostsRes.ok);
+      if (didDnsFix || hostsOk) {
+        const details = [];
+        if (didDnsFix) details.push(dnsLabel);
+        if (hostsOk) {
+          details.push(
+            hostsRes.gatewayIp
+              ? `hosts гео-шлюз ${hostsRes.gatewayIp} + Telegram/Discord`
+              : 'Telegram/Discord в hosts'
+          );
+        }
+        pushStep('ai_dns', 'Доступ к нейросетям и Telegram hosts', 'fixed', details.join(' · '));
+      } else {
+        pushStep(
+          'ai_dns',
+          'Доступ к нейросетям и Telegram hosts',
+          'warn',
+          'Malw AI DNS и Comss.one DNS не ответили — возможно провайдер перехватывает DNS'
+        );
+      }
     }
+  }
+
+  // ── Step 6: Telegram MTProto WebSocket Gateway Readiness ──
+  checkAborted(signal);
+  reportProgress(5, 'telegram_ws', 'Проверка WebSocket-шлюзов Telegram…');
+  let tgWsProbe = null;
+  try {
+    tgWsProbe = await probeTelegramWsImpl({ timeoutMs: 3000 });
+  } catch {
+    tgWsProbe = { ok: false, latencyMs: null, error: 'Таймаут Telegram WebSocket' };
+  }
+  if (tgWsProbe && tgWsProbe.ok) {
+    pushStep(
+      'telegram_ws',
+      'Telegram WebSocket (MTProto)',
+      'ok',
+      `Шлюзы DC2/DC5 доступны (${tgWsProbe.latencyMs ?? '—'} мс) · прокси 127.0.0.1:${tgProxyPort}`
+    );
+  } else {
+    pushStep(
+      'telegram_ws',
+      'Telegram WebSocket (MTProto)',
+      'warn',
+      (tgWsProbe && tgWsProbe.error) || 'Не удалось связаться с kws*.web.telegram.org — проверьте подключение после запуска'
+    );
   }
 
   let summary;
@@ -841,7 +976,7 @@ async function runAutoFix({
   } else if (warnCount > 0) {
     summary = `Найдены замечания (${warnCount}) — проверьте детали шагов`;
   } else {
-    summary = 'Все 5 проверок пройдены успешно';
+    summary = 'Все 6 проверок пройдены успешно';
   }
 
   return {
@@ -857,6 +992,8 @@ async function runAutoFix({
     appliedDnsPresetId,
     dnsStatus,
     ytimgHostsStatus,
+    aiHostsStatus,
+    tgWsProbe,
   };
 }
 

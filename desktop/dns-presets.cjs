@@ -8,20 +8,20 @@ const { execFile } = require('node:child_process');
 
 const DNS_PRESETS = Object.freeze([
   Object.freeze({
-    id: 'xbox-dns',
-    label: 'Xbox DNS (Нейросети + Xbox/PS)',
-    badge: 'ИИ · ChatGPT / Claude / Gemini',
-    servers: Object.freeze(['176.99.11.77', '80.78.247.254']),
+    id: 'malw-dns',
+    label: 'Malw AI DNS (ChatGPT / Claude / Gemini)',
+    badge: 'ИИ · Проверен',
+    servers: Object.freeze(['164.5.224.81', '179.254.166.171']),
     description:
-      'Популярный для РФ DNS (xbox-dns.ru): открывает ChatGPT, Claude, Gemini, Notion, Copilot и Xbox/PS без VPN.',
+      'Рабочий умный DNS (dns.malw.link): проксирует ChatGPT, Claude, Gemini, Copilot, Grok и Xbox в обход региональных ограничений.',
   }),
   Object.freeze({
     id: 'comss-dns',
     label: 'Comss.one DNS (Нейросети + резерв)',
     badge: 'ИИ · Резерв',
-    servers: Object.freeze(['212.109.221.20', '109.73.193.146']),
+    servers: Object.freeze(['212.109.195.93', '212.109.221.20']),
     description:
-      'Умный DNS (dns.comss.one): маршрутизирует ChatGPT, Gemini, Copilot + базовая фильтрация рекламы.',
+      'Умный DNS (dns.comss.one): маршрутизирует ChatGPT и Copilot с базовой фильтрацией рекламы.',
   }),
   Object.freeze({
     id: 'cloudflare',
@@ -53,6 +53,75 @@ const DNS_PRESETS = Object.freeze([
   }),
 ]);
 
+const LEGACY_DEAD_DNS_IPS = Object.freeze([
+  '176.99.11.77',
+  '80.78.247.254',
+  '109.73.193.146',
+  '111.88.96.54',
+  '111.88.96.55',
+]);
+
+const DNS_PRESET_ALIASES = Object.freeze({
+  'xbox-dns': 'malw-dns',
+});
+
+function resolveDnsPresetId(presetId) {
+  const key = String(presetId || '').trim();
+  return DNS_PRESET_ALIASES[key] || key;
+}
+
+function hasLegacyDeadDns(servers) {
+  if (!Array.isArray(servers)) return false;
+  return servers.some((s) => LEGACY_DEAD_DNS_IPS.includes(String(s || '').trim()));
+}
+
+/** Skip a compressed or uncompressed DNS name inside a DNS wire message, returning next offset. */
+function skipDnsName(msg, startOffset) {
+  let offset = startOffset;
+  let steps = 0;
+  while (offset < msg.length && steps < 128) {
+    steps += 1;
+    const len = msg[offset];
+    if (len === 0) return offset + 1;
+    if ((len & 0xc0) === 0xc0) {
+      return offset + 2;
+    }
+    offset += 1 + len;
+  }
+  return -1;
+}
+
+/** Parse IPv4 A records from an RFC 1035 DNS wire response. */
+function parseDnsARecords(msg) {
+  if (!Buffer.isBuffer(msg) || msg.length < 12) return [];
+  const qdCount = msg.readUInt16BE(4);
+  const anCount = msg.readUInt16BE(6);
+  if (anCount === 0) return [];
+
+  let offset = 12;
+  for (let i = 0; i < qdCount; i += 1) {
+    offset = skipDnsName(msg, offset);
+    if (offset < 0 || offset + 4 > msg.length) return [];
+    offset += 4;
+  }
+
+  const ips = [];
+  for (let i = 0; i < anCount; i += 1) {
+    offset = skipDnsName(msg, offset);
+    if (offset < 0 || offset + 10 > msg.length) break;
+    const type = msg.readUInt16BE(offset);
+    const cls = msg.readUInt16BE(offset + 2);
+    const rdLength = msg.readUInt16BE(offset + 8);
+    offset += 10;
+    if (offset + rdLength > msg.length) break;
+    if (type === 1 && cls === 1 && rdLength === 4) {
+      ips.push(`${msg[offset]}.${msg[offset + 1]}.${msg[offset + 2]}.${msg[offset + 3]}`);
+    }
+    offset += rdLength;
+  }
+  return ips;
+}
+
 const SKIP_ADAPTER_RE =
   /loopback|hyper-v|vethernet|wsl|vmware|virtualbox|wintun|wireguard|amnezia|happ|sing-?box|sing-?tun|tap-windows|openvpn|tailscale|zerotier|clash|mihomo|nekobox|hiddify|adguard|mullvad|nordlynx|proton|outline|tun2socks|\bvpn\b/i;
 
@@ -83,11 +152,19 @@ function buildDnsQueryPacket(hostname = 'openai.com', txId = crypto.randomBytes(
   return Buffer.concat([header, qname, tail]);
 }
 
-/** Probe a single DNS server over UDP/53 and verify QR response + matching txId. */
-function probeDnsServer(ip, { timeoutMs = 2000, dgramImpl = dgram, hostname = 'openai.com' } = {}) {
+/** Probe a single DNS server over UDP/53 and verify QR response + matching txId + non-sinkhole A record. */
+function probeDnsServer(
+  ip,
+  {
+    timeoutMs = 2000,
+    dgramImpl = dgram,
+    hostname = 'chatgpt.com',
+    rejectSinkhole = true,
+  } = {}
+) {
   return new Promise((resolve) => {
     if (!ip || net.isIP(ip) !== 4) {
-      resolve({ ip: ip || '', ok: false, latencyMs: null, error: 'Некорректный IPv4' });
+      resolve({ ip: ip || '', ok: false, latencyMs: null, resolvedIps: [], error: 'Некорректный IPv4' });
       return;
     }
 
@@ -98,7 +175,7 @@ function probeDnsServer(ip, { timeoutMs = 2000, dgramImpl = dgram, hostname = 'o
     const packet = buildDnsQueryPacket(hostname, txId);
     const started = Date.now();
 
-    const finish = (ok, detail = '') => {
+    const finish = (ok, detail = '', resolvedIps = []) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -113,6 +190,7 @@ function probeDnsServer(ip, { timeoutMs = 2000, dgramImpl = dgram, hostname = 'o
         ip,
         ok,
         latencyMs: ok ? Date.now() - started : null,
+        resolvedIps,
         error: ok ? null : detail || 'Не отвечает',
       });
     };
@@ -132,7 +210,12 @@ function probeDnsServer(ip, { timeoutMs = 2000, dgramImpl = dgram, hostname = 'o
       if (!Buffer.isBuffer(msg) || msg.length < 12) return;
       if (!msg.subarray(0, 2).equals(txId)) return;
       if ((msg[2] & 0x80) === 0) return;
-      finish(true);
+      const ips = parseDnsARecords(msg);
+      if (rejectSinkhole && ips.length > 0 && ips.every((addr) => addr === '0.0.0.0' || addr === '127.0.0.1')) {
+        finish(false, `Sinkhole (${ips[0]})`, ips);
+        return;
+      }
+      finish(true, '', ips);
     });
 
     try {
@@ -142,6 +225,83 @@ function probeDnsServer(ip, { timeoutMs = 2000, dgramImpl = dgram, hostname = 'o
     } catch (err) {
       finish(false, err ? err.message : 'Ошибка отправки');
     }
+  });
+}
+
+/** Query a DNS A record over TCP/53 (bypasses ISP transparent UDP/53 interception). */
+function queryDnsTcp(ip, hostname = 'chatgpt.com', { timeoutMs = 2500, netImpl = net } = {}) {
+  return new Promise((resolve) => {
+    if (!ip || net.isIP(ip) !== 4) {
+      resolve({ ip: ip || '', ok: false, latencyMs: null, resolvedIps: [], error: 'Некорректный IPv4' });
+      return;
+    }
+
+    let settled = false;
+    let socket = null;
+    let timer = null;
+    const chunks = [];
+    const txId = crypto.randomBytes(2);
+    const packet = buildDnsQueryPacket(hostname, txId);
+    const framed = Buffer.alloc(packet.length + 2);
+    framed.writeUInt16BE(packet.length, 0);
+    packet.copy(framed, 2);
+    const started = Date.now();
+
+    const finish = (ok, detail = '', resolvedIps = []) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (socket) {
+        try {
+          socket.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      resolve({
+        ip,
+        ok,
+        latencyMs: ok ? Date.now() - started : null,
+        resolvedIps,
+        error: ok ? null : detail || 'Нет ответа по TCP/53',
+      });
+    };
+
+    timer = setTimeout(() => finish(false, 'Таймаут TCP/53'), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    try {
+      socket = netImpl.connect({ host: ip, port: 53 }, () => {
+        socket.write(framed);
+      });
+    } catch (err) {
+      finish(false, err ? err.message : 'Ошибка подключения TCP/53');
+      return;
+    }
+
+    socket.once('error', (err) => finish(false, err ? err.message : 'Ошибка TCP/53'));
+    socket.on('data', (chunk) => {
+      chunks.push(chunk);
+      const buf = Buffer.concat(chunks);
+      if (buf.length < 2) return;
+      const msgLen = buf.readUInt16BE(0);
+      if (buf.length < 2 + msgLen) return;
+      const msg = buf.subarray(2, 2 + msgLen);
+      if (msg.length < 12 || !msg.subarray(0, 2).equals(txId) || (msg[2] & 0x80) === 0) {
+        finish(false, 'Некорректный DNS-ответ');
+        return;
+      }
+      const ips = parseDnsARecords(msg);
+      if (ips.length === 0) {
+        finish(false, 'Пустой A-ответ', []);
+        return;
+      }
+      if (ips.every((addr) => addr === '0.0.0.0' || addr === '127.0.0.1')) {
+        finish(false, `Sinkhole (${ips[0]})`, ips);
+        return;
+      }
+      finish(true, '', ips);
+    });
   });
 }
 
@@ -168,7 +328,7 @@ function matchDnsPreset(servers) {
   if (clean.length === 0) return 'auto';
   for (const preset of DNS_PRESETS) {
     if (preset.servers.length === 0) continue;
-    if (clean[0] === preset.servers[0]) {
+    if (preset.servers.includes(clean[0])) {
       return preset.id;
     }
   }
@@ -292,7 +452,7 @@ async function getSystemDnsStatus({
 
 /** Apply a DNS preset (or DHCP auto / custom IPv4 list) to physical Windows adapters. */
 async function applySystemDns({
-  presetId = 'xbox-dns',
+  presetId = 'malw-dns',
   customServers = [],
   platform = process.platform,
   env = process.env,
@@ -305,8 +465,9 @@ async function applySystemDns({
     };
   }
 
+  const resolvedId = resolveDnsPresetId(presetId);
   let targetServers = [];
-  if (presetId === 'custom') {
+  if (resolvedId === 'custom') {
     const clean = (Array.isArray(customServers) ? customServers : [customServers])
       .map((s) => String(s || '').trim())
       .filter(Boolean);
@@ -315,7 +476,7 @@ async function applySystemDns({
     }
     targetServers = clean;
   } else {
-    const preset = DNS_PRESETS.find((p) => p.id === presetId);
+    const preset = DNS_PRESETS.find((p) => p.id === resolvedId);
     if (!preset) {
       return { ok: false, error: `Неизвестный DNS-пресет: ${presetId}` };
     }
@@ -377,7 +538,7 @@ async function applySystemDns({
   const refreshed = await getSystemDnsStatus({ platform, env, execFileImpl });
   return {
     ok: true,
-    presetId,
+    presetId: resolvedId,
     servers: targetServers,
     status: refreshed,
   };
@@ -385,8 +546,14 @@ async function applySystemDns({
 
 module.exports = {
   DNS_PRESETS,
+  LEGACY_DEAD_DNS_IPS,
+  DNS_PRESET_ALIASES,
+  resolveDnsPresetId,
+  hasLegacyDeadDns,
   buildDnsQueryPacket,
+  parseDnsARecords,
   probeDnsServer,
+  queryDnsTcp,
   probeAllDnsPresets,
   matchDnsPreset,
   parseDnsAdaptersJson,

@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,6 +17,8 @@ const {
   Notification,
   screen,
   powerMonitor,
+  shell,
+  clipboard,
 } = require('electron');
 const {
   VERSION,
@@ -24,6 +27,8 @@ const {
   openBundle,
   readUserLists,
   writeUserLists,
+  getIpsetMode,
+  setIpsetMode,
   previewStrategy,
   createEngine,
 } = require('./engine.cjs');
@@ -43,6 +48,7 @@ const {
   formatDiagnosticReport,
   probeStunUdp,
   resetWinDivertAndNetwork,
+  clearDiscordCache,
 } = require('./diagnostics.cjs');
 const { scanConflicts } = require('./conflicts.cjs');
 const {
@@ -56,6 +62,12 @@ const { isSameLocalFileUrl } = require('./url-guard.cjs');
 const { createNetworkWatcher } = require('./net-watch.cjs');
 const { checkAppUpdate, downloadAppUpdate } = require('./app-updater.cjs');
 const { runAutoFix } = require('./autofix.cjs');
+const {
+  getAiHostsStatus,
+  applyAiHostsFix,
+  clearAiHostsFix,
+} = require('./ai-unblock.cjs');
+const { createTgWsProxy, probeTelegramWs } = require('./tg-ws-proxy.cjs');
 const {
   DOMAIN_PRESET_CATEGORIES,
   INCLUDE_DOMAIN_PRESETS,
@@ -183,6 +195,7 @@ if (!IS_INSTALLER_MODE) {
 }
 
 const engine = createEngine();
+let tgWsProxy = createTgWsProxy({ port: 1443, secret: '' });
 
 function sendToRenderer(payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -251,6 +264,7 @@ async function toggleEngineFromShortcut() {
       game: cfg.game,
       strategy: strat,
       youtubeWsMode: cfg.youtubeWsMode,
+      discordVoiceBoost: cfg.discordVoiceBoost !== false,
       autoRestart: cfg.autoRestart,
       netWatchdog: cfg.netWatchdog,
       autoFallback: cfg.autoFallback,
@@ -384,6 +398,7 @@ function updateTray() {
                 game: cfg.game,
                 strategy: cfg.manual || STRATEGIES[0],
                 youtubeWsMode: cfg.youtubeWsMode,
+                discordVoiceBoost: cfg.discordVoiceBoost !== false,
                 autoRestart: cfg.autoRestart,
                 netWatchdog: cfg.netWatchdog,
                 autoFallback: cfg.autoFallback,
@@ -444,6 +459,58 @@ function updateTray() {
           }
         },
       })),
+    },
+    {
+      label: (() => {
+        const tg = tgWsProxy.getStatus();
+        return tg.running
+          ? `Telegram WS-прокси: ${tg.proxyUrl}`
+          : 'Telegram WS-прокси: выключен';
+      })(),
+      submenu: [
+        {
+          label: tgWsProxy.getStatus().running ? 'Выключить прокси' : 'Включить прокси',
+          click: async () => {
+            const cur = tgWsProxy.getStatus();
+            try {
+              if (cur.running) {
+                await tgWsProxy.stop();
+                if (store) store.save({ tgProxyEnabled: false });
+              } else {
+                const c = store ? store.get() : {};
+                await tgWsProxy.start({
+                  port: c.tgProxyPort || 1443,
+                  secret: c.tgProxySecret || '',
+                });
+                if (store) store.save({ tgProxyEnabled: true });
+              }
+              const nextStatus = tgWsProxy.getStatus();
+              sendToRenderer({ type: 'tgProxy', tgProxy: nextStatus });
+              updateTray();
+            } catch (err) {
+              notify('Wakizashi · Telegram прокси', err ? err.message : String(err));
+            }
+          },
+        },
+        {
+          label: 'Подключить в Telegram (tg://)',
+          click: async () => {
+            const c = store ? store.get() : {};
+            if (!tgWsProxy.getStatus().running) {
+              await tgWsProxy.start({
+                port: c.tgProxyPort || 1443,
+                secret: c.tgProxySecret || '',
+              }).catch(() => {});
+            }
+            const nextStatus = tgWsProxy.getStatus();
+            if (nextStatus.tgDeepLink.startsWith('tg://')) {
+              clipboard.writeText(nextStatus.tgDeepLink);
+              await shell.openExternal(nextStatus.tgDeepLink).catch(() => {});
+            }
+            updateTray();
+          },
+        },
+      ],
     },
     { type: 'separator' },
     {
@@ -771,6 +838,9 @@ function registerIpc() {
       dnsStatus: lastDnsStatus,
       releases: listInstalledReleases(app.getPath('userData')),
       ytimgHostsStatus: getYtimgHostsStatus(),
+      aiHostsStatus: getAiHostsStatus(),
+      tgProxy: tgWsProxy.getStatus(),
+      ipset: config.folder ? getIpsetMode(config.folder) : { mode: 'missing', lines: 0, hasBackup: false },
       config,
       folderValidation,
       isElevated,
@@ -885,6 +955,26 @@ function registerIpc() {
     }
   });
 
+  handleSecure('zapret:openReleasePage', async (_event, urlStr) => {
+    try {
+      const u = new URL(String(urlStr || ''));
+      if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'github.com') {
+        return { ok: false, error: 'Неразрешённый адрес страницы релизов.' };
+      }
+      const p = u.pathname.toLowerCase();
+      if (
+        !p.startsWith('/zondaxxx/wakizashi/releases') &&
+        !p.startsWith('/flowseal/zapret-discord-youtube/releases')
+      ) {
+        return { ok: false, error: 'Неразрешённый репозиторий GitHub.' };
+      }
+      await shell.openExternal(u.toString());
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err ? err.message : String(err) };
+    }
+  });
+
   handleSecure('zapret:previewArgs', (_event, opts) => {
     const cfg = store ? store.get() : {};
     return previewStrategy({
@@ -893,6 +983,10 @@ function registerIpc() {
       game: typeof opts?.game === 'string' ? opts.game : cfg.game,
       strategy: opts?.strategy || cfg.manual,
       youtubeWsMode: opts?.youtubeWsMode || cfg.youtubeWsMode,
+      discordVoiceBoost:
+        typeof opts?.discordVoiceBoost === 'boolean'
+          ? opts.discordVoiceBoost
+          : cfg.discordVoiceBoost !== false,
     });
   });
 
@@ -1124,6 +1218,10 @@ function registerIpc() {
     const cfg = store ? store.get() : {};
     const task = engine.start({
       ...(opts || {}),
+      discordVoiceBoost:
+        typeof opts?.discordVoiceBoost === 'boolean'
+          ? opts.discordVoiceBoost
+          : cfg.discordVoiceBoost !== false,
       autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : cfg.autoRestart,
       netWatchdog: typeof opts?.netWatchdog === 'boolean' ? opts.netWatchdog : cfg.netWatchdog,
       autoFallback: typeof opts?.autoFallback === 'boolean' ? opts.autoFallback : cfg.autoFallback,
@@ -1201,6 +1299,7 @@ function registerIpc() {
       profile: opts?.profile || cfg.profile || 'all',
       game: typeof opts?.game === 'string' ? opts.game : cfg.game || '',
       userDataDir: app.getPath('userData'),
+      tgProxyPort: tgWsProxy.getStatus().port || cfg.tgProxyPort || 1443,
       isElevated,
       platform: process.platform,
       env: process.env,
@@ -1215,6 +1314,9 @@ function registerIpc() {
     if (res && res.dnsStatus) {
       lastDnsStatus = res.dnsStatus;
       sendToRenderer({ type: 'dns', dnsStatus: lastDnsStatus });
+    }
+    if (res && res.aiHostsStatus) {
+      sendToRenderer({ type: 'aiHosts', aiHostsStatus: res.aiHostsStatus });
     }
     if (store) {
       sendToRenderer({ type: 'config', config: store.get() });
@@ -1279,8 +1381,134 @@ function registerIpc() {
     }
   });
 
+  handleSecure('zapret:tgProxyStatus', () => {
+    return tgWsProxy.getStatus();
+  });
+
+  handleSecure('zapret:tgProxyToggle', async (_event, payload) => {
+    const enabled = Boolean(payload?.enabled);
+    const cfg = store ? store.get() : {};
+    const port =
+      Number.isInteger(payload?.port) && payload.port >= 1024 && payload.port <= 65535
+        ? payload.port
+        : cfg.tgProxyPort || 1443;
+    const secret =
+      typeof payload?.secret === 'string' ? payload.secret.trim().toLowerCase() : cfg.tgProxySecret || '';
+
+    try {
+      if (enabled) {
+        await tgWsProxy.stop().catch(() => {});
+        await tgWsProxy.start({ port, secret });
+      } else {
+        await tgWsProxy.stop();
+      }
+      if (store) {
+        const updated = store.save({ tgProxyEnabled: enabled, tgProxyPort: port, tgProxySecret: secret });
+        sendToRenderer({ type: 'config', config: updated });
+      }
+      const next = tgWsProxy.getStatus();
+      sendToRenderer({ type: 'tgProxy', tgProxy: next });
+      updateTray();
+      return { ok: true, status: next };
+    } catch (err) {
+      return { ok: false, error: err ? err.message : String(err), status: tgWsProxy.getStatus() };
+    }
+  });
+
+  handleSecure('zapret:tgProxyOpenInTelegram', async () => {
+    const cfg = store ? store.get() : {};
+    if (!tgWsProxy.getStatus().running) {
+      await tgWsProxy.start({
+        port: cfg.tgProxyPort || 1443,
+        secret: cfg.tgProxySecret || '',
+      }).catch(() => {});
+      if (store) store.save({ tgProxyEnabled: true });
+      updateTray();
+    }
+    const status = tgWsProxy.getStatus();
+    if (!status.tgDeepLink.startsWith('tg://')) {
+      return { ok: false, error: 'Некорректная ссылка tg://' };
+    }
+    clipboard.writeText(status.tgDeepLink);
+    await shell.openExternal(status.tgDeepLink).catch(() => {});
+    return { ok: true, link: status.tgDeepLink, status };
+  });
+
+  handleSecure('zapret:tgProxyProbe', async () => {
+    return probeTelegramWs({ timeoutMs: 3500 });
+  });
+
+  handleSecure('zapret:getAiHostsStatus', () => {
+    return getAiHostsStatus();
+  });
+
+  handleSecure('zapret:applyAiHostsFix', async (_event, payload) => {
+    const res = await applyAiHostsFix({
+      includeAi: payload?.includeAi !== false,
+      includeTelegram: payload?.includeTelegram !== false,
+      includeDiscord: payload?.includeDiscord !== false,
+    });
+    if (res && res.ok) {
+      sendToRenderer({ type: 'aiHosts', aiHostsStatus: res.status });
+      sendToRenderer({
+        type: 'log',
+        message: res.gatewayIp
+          ? `Hosts обновлён: ИИ (${res.gatewayIp}) + Telegram/Discord`
+          : 'Hosts обновлён: Telegram/Discord',
+        time: new Date().toISOString(),
+      });
+    }
+    return res;
+  });
+
+  handleSecure('zapret:clearAiHostsFix', async () => {
+    const res = await clearAiHostsFix();
+    if (res && res.ok) {
+      sendToRenderer({ type: 'aiHosts', aiHostsStatus: res.status });
+    }
+    return res;
+  });
+
+  handleSecure('zapret:getIpsetMode', () => {
+    const folder = store ? store.get().folder : '';
+    return folder ? getIpsetMode(folder) : { mode: 'missing', lines: 0, hasBackup: false };
+  });
+
+  handleSecure('zapret:setIpsetMode', async (_event, mode) => {
+    const folder = store ? store.get().folder : '';
+    if (!folder) {
+      return { ok: false, error: 'Не выбрана папка Flowseal.' };
+    }
+    try {
+      const res = setIpsetMode(folder, mode);
+      if (res.ok && engine.getSnapshot().status === 'active') {
+        await engine.restartActive({ reason: 'ipset-change', flushDns: true }).catch(() => {});
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: err ? err.message : String(err) };
+    }
+  });
+
+  handleSecure('zapret:clearDiscordCache', async () => {
+    const res = await clearDiscordCache({ platform: process.platform });
+    sendToRenderer({
+      type: 'log',
+      message: res.ok ? res.summary : res.error || 'Не удалось очистить кэш Discord',
+      time: new Date().toISOString(),
+    });
+    return res;
+  });
+
   handleSecure('zapret:autotest', async (_event, opts) => {
-    const task = engine.autotest(opts);
+    const cfg = store ? store.get() : {};
+    const task = engine.autotest({
+      ...(opts || {}),
+      discordVoiceBoost:
+        typeof opts?.discordVoiceBoost === 'boolean'
+          ? opts.discordVoiceBoost
+          : cfg.discordVoiceBoost !== false,
+    });
     return Promise.race([
       task.then(
         () => ({ ok: true }),
@@ -1604,12 +1832,20 @@ app.whenReady().then(async () => {
     return;
   }
   store = createStore(path.join(app.getPath('userData'), 'config.json'));
-  const cfg = store.load();
+  let cfg = store.load();
+  if (!cfg.tgProxySecret) {
+    cfg = store.save({ tgProxySecret: `dd${crypto.randomBytes(16).toString('hex')}` });
+  }
   isElevated = await checkElevated();
   autostartStatus = await getAutostartStatus();
   lastDnsStatus = await getSystemDnsStatus().catch(() => lastDnsStatus);
   if (autostartStatus.supported && cfg.autoStart !== autostartStatus.enabled) {
     store.save({ autoStart: autostartStatus.enabled });
+  }
+  if (cfg.tgProxyEnabled !== false) {
+    await tgWsProxy
+      .start({ port: cfg.tgProxyPort || 1443, secret: cfg.tgProxySecret || '' })
+      .catch(() => {});
   }
 
   registerIpc();
@@ -1697,6 +1933,7 @@ app.whenReady().then(async () => {
           game: cfg.game,
           strategy: cfg.manual || STRATEGIES[0],
           youtubeWsMode: cfg.youtubeWsMode,
+          discordVoiceBoost: cfg.discordVoiceBoost !== false,
           autoRestart: cfg.autoRestart,
           netWatchdog: cfg.netWatchdog,
           autoFallback: cfg.autoFallback,
@@ -1754,7 +1991,10 @@ app.on('before-quit', (event) => {
     }
     tray = null;
   }
-  Promise.race([engine.dispose(), new Promise((resolve) => setTimeout(resolve, 4500))])
+  Promise.race([
+    Promise.allSettled([engine.dispose(), tgWsProxy.stop()]),
+    new Promise((resolve) => setTimeout(resolve, 4500)),
+  ])
     .catch(() => {})
     .finally(() => {
       app.quit();

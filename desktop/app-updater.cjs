@@ -4,6 +4,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {
+  resolveGithubLatestRelease,
+  fetchWithTimeout,
+  httpsRequestDirect,
+  curlGetTextWin32,
+  curlDownloadFileWin32,
+  formatNetworkError,
+} = require('./github-http.cjs');
 
 const APP_RELEASES_API_URL = 'https://api.github.com/repos/zondaxxx/Wakizashi/releases/latest';
 
@@ -65,73 +73,49 @@ function isAllowedDownloadUrl(urlStr) {
   }
 }
 
-/** Fetch JSON/text metadata with an abort timeout. */
-async function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = 15000) {
-  const controller = new AbortController();
-  const callerSignal = options.signal;
-  const onAbort = () => controller.abort();
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      controller.abort();
-    } else {
-      callerSignal.addEventListener('abort', onAbort, { once: true });
-    }
-  }
-  const timer =
-    timeoutMs > 0
-      ? setTimeout(() => {
-          controller.abort();
-        }, timeoutMs)
-      : null;
-
-  try {
-    return await fetchImpl(url, {
-      ...options,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (controller.signal.aborted && (!callerSignal || !callerSignal.aborted)) {
-      throw new Error('Истекло время ожидания ответа GitHub.');
-    }
-    throw err;
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
-  }
-}
-
 /** Check GitHub Releases for a newer version of Wakizashi. */
 async function checkAppUpdate({
   currentVersion = '1.0.0',
   fetchImpl = global.fetch,
+  useFallback = fetchImpl === global.fetch,
   signal,
   timeoutMs = 15000,
+  platform = process.platform,
+  env = process.env,
+  execFileImpl,
 } = {}) {
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('HTTP-клиент недоступен в этой среде.');
-  }
-
-  const response = await fetchWithTimeout(
+  const cleanCurrent = String(currentVersion || '1.0.0').trim().replace(/^v/i, '');
+  const resolved = await resolveGithubLatestRelease({
+    owner: 'zondaxxx',
+    repo: 'Wakizashi',
     fetchImpl,
-    APP_RELEASES_API_URL,
-    {
-      headers: {
-        'User-Agent': 'Wakizashi',
-        Accept: 'application/vnd.github+json',
-      },
-      signal,
-    },
-    timeoutMs
-  );
+    useFallback,
+    timeoutMs,
+    signal,
+    platform,
+    env,
+    execFileImpl,
+  });
 
-  if (!response.ok) {
-    throw new Error(`Ошибка проверки обновлений Wakizashi (HTTP ${response.status}).`);
+  if (resolved.noReleases || !resolved.data?.tag_name) {
+    return {
+      ok: true,
+      currentVersion: cleanCurrent,
+      latestVersion: cleanCurrent,
+      latestTag: `v${cleanCurrent}`,
+      hasUpdate: false,
+      releaseUrl: 'https://github.com/zondaxxx/Wakizashi/releases',
+      installerUrl: '',
+      installerName: '',
+      checksumsUrl: '',
+      publishedAt: '',
+      notes: '',
+    };
   }
 
-  const data = await response.json();
+  const data = resolved.data;
   const latestTag = String(data.tag_name || '').trim();
   const latestVersion = latestTag.replace(/^v/i, '');
-  const cleanCurrent = String(currentVersion || '1.0.0').trim().replace(/^v/i, '');
   const hasUpdate = Boolean(latestVersion && compareSemver(cleanCurrent, latestVersion) < 0);
 
   const assets = Array.isArray(data.assets) ? data.assets : [];
@@ -140,19 +124,49 @@ async function checkAppUpdate({
   const checksumsAsset =
     assets.find((a) => /^SHA256SUMS\.txt$/i.test(String(a?.name || ''))) || null;
 
+  const fallbackInstallerName = latestVersion ? `Wakizashi-Setup-${latestVersion}.exe` : '';
+  const tagEncoded = encodeURIComponent(latestTag);
+  const installerName = installerAsset
+    ? String(installerAsset.name || '')
+    : fallbackInstallerName;
+  const installerUrl = installerAsset
+    ? String(installerAsset.browser_download_url || '')
+    : fallbackInstallerName
+    ? `https://github.com/zondaxxx/Wakizashi/releases/download/${tagEncoded}/${fallbackInstallerName}`
+    : '';
+  const checksumsUrl = checksumsAsset
+    ? String(checksumsAsset.browser_download_url || '')
+    : latestTag
+    ? `https://github.com/zondaxxx/Wakizashi/releases/download/${tagEncoded}/SHA256SUMS.txt`
+    : '';
+
   return {
     ok: true,
     currentVersion: cleanCurrent,
     latestVersion: latestVersion || cleanCurrent,
     latestTag: latestTag || `v${cleanCurrent}`,
     hasUpdate,
-    releaseUrl: String(data.html_url || ''),
-    installerUrl: installerAsset ? String(installerAsset.browser_download_url || '') : '',
-    installerName: installerAsset ? String(installerAsset.name || '') : '',
-    checksumsUrl: checksumsAsset ? String(checksumsAsset.browser_download_url || '') : '',
+    releaseUrl:
+      String(data.html_url || '') ||
+      (latestTag
+        ? `https://github.com/zondaxxx/Wakizashi/releases/tag/${tagEncoded}`
+        : 'https://github.com/zondaxxx/Wakizashi/releases'),
+    installerUrl,
+    installerName,
+    checksumsUrl,
     publishedAt: String(data.published_at || ''),
     notes: String(data.body || ''),
   };
+}
+
+function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    stream.on('error', reject);
+  });
 }
 
 /** Download the Wakizashi installer and verify its SHA-256 digest before returning its path. */
@@ -163,10 +177,14 @@ async function downloadAppUpdate({
   expectedSha256 = '',
   destDir = os.tmpdir(),
   fetchImpl = global.fetch,
+  useFallback = fetchImpl === global.fetch,
+  platform = process.platform,
+  env = process.env,
+  execFileImpl,
   onProgress,
   signal,
 } = {}) {
-  if (typeof fetchImpl !== 'function') {
+  if (typeof fetchImpl !== 'function' && !(useFallback && platform === 'win32')) {
     throw new Error('HTTP-клиент недоступен в этой среде.');
   }
   if (!isAllowedDownloadUrl(installerUrl)) {
@@ -183,16 +201,49 @@ async function downloadAppUpdate({
     if (!isAllowedDownloadUrl(checksumsUrl)) {
       throw new Error('Отсутствует ссылка на SHA256SUMS.txt для проверки обновления.');
     }
-    const csRes = await fetchWithTimeout(
-      fetchImpl,
-      checksumsUrl,
-      { headers: { 'User-Agent': 'Wakizashi' }, redirect: 'follow', signal },
-      15000
-    );
-    if (!csRes.ok) {
-      throw new Error(`Не удалось загрузить SHA256SUMS.txt (HTTP ${csRes.status}).`);
+    let csText = null;
+    if (typeof fetchImpl === 'function') {
+      try {
+        const csRes = await fetchWithTimeout(
+          fetchImpl,
+          checksumsUrl,
+          { headers: { 'User-Agent': 'Wakizashi' }, redirect: 'follow', signal },
+          15000
+        );
+        if (!csRes.ok) {
+          throw new Error(`Не удалось загрузить SHA256SUMS.txt (HTTP ${csRes.status}).`);
+        }
+        csText = await csRes.text();
+      } catch (err) {
+        if (!useFallback || (signal && signal.aborted)) throw err;
+      }
     }
-    const csText = await csRes.text();
+    if (csText === null && useFallback) {
+      try {
+        const directCs = await httpsRequestDirect(checksumsUrl, {
+          headers: { 'User-Agent': 'Wakizashi' },
+          followRedirects: true,
+          timeoutMs: 15000,
+          signal,
+        });
+        if (directCs.ok) csText = directCs.body;
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+      }
+    }
+    if (csText === null && useFallback && platform === 'win32') {
+      const curlCs = await curlGetTextWin32(checksumsUrl, {
+        followRedirects: true,
+        timeoutMs: 15000,
+        env,
+        execFileImpl,
+        signal,
+      });
+      if (curlCs.ok) csText = curlCs.body;
+    }
+    if (csText === null) {
+      throw new Error('Не удалось загрузить SHA256SUMS.txt.');
+    }
     targetHash = parseChecksumsTxt(csText, safeName) || '';
     if (!targetHash) {
       throw new Error(`В SHA256SUMS.txt не найден хэш для ${safeName}.`);
@@ -208,47 +259,71 @@ async function downloadAppUpdate({
   };
 
   report({ stage: 'downloading', received: 0, total: 0, percent: 0 });
-  const response = await fetchImpl(installerUrl, {
-    headers: { 'User-Agent': 'Wakizashi' },
-    redirect: 'follow',
-    signal,
-  });
-  if (!response.ok) {
-    throw new Error(`Ошибка загрузки установщика Wakizashi (HTTP ${response.status}).`);
-  }
-
-  const total = Number(response.headers.get('content-length')) || 0;
-  const hash = crypto.createHash('sha256');
-  const out = fs.createWriteStream(targetPath);
+  let digest = '';
   let received = 0;
+  let fetched = false;
 
-  try {
-    const reader = response.body.getReader();
-    while (true) {
-      if (signal && signal.aborted) {
-        throw new Error('Загрузка обновления отменена.');
+  if (typeof fetchImpl === 'function') {
+    try {
+      const response = await fetchImpl(installerUrl, {
+        headers: { 'User-Agent': 'Wakizashi' },
+        redirect: 'follow',
+        signal,
+      });
+      if (!response.ok) {
+        throw new Error(`Ошибка загрузки установщика Wakizashi (HTTP ${response.status}).`);
       }
-      const { done, value } = await reader.read();
-      if (done) break;
-      const buf = Buffer.from(value);
-      hash.update(buf);
-      received += buf.length;
-      if (!out.write(buf)) {
-        await new Promise((resolve) => out.once('drain', resolve));
+
+      const total = Number(response.headers.get('content-length')) || 0;
+      const hash = crypto.createHash('sha256');
+      const out = fs.createWriteStream(targetPath);
+
+      try {
+        const reader = response.body.getReader();
+        while (true) {
+          if (signal && signal.aborted) {
+            throw new Error('Загрузка обновления отменена.');
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.from(value);
+          hash.update(buf);
+          received += buf.length;
+          if (!out.write(buf)) {
+            await new Promise((resolve) => out.once('drain', resolve));
+          }
+          const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+          report({ stage: 'downloading', received, total, percent });
+        }
+        await new Promise((resolve, reject) => {
+          out.end((err) => (err ? reject(err) : resolve()));
+        });
+      } catch (err) {
+        out.destroy();
+        fs.rmSync(targetPath, { force: true });
+        throw err;
       }
-      const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
-      report({ stage: 'downloading', received, total, percent });
+
+      digest = hash.digest('hex').toLowerCase();
+      fetched = true;
+    } catch (err) {
+      fs.rmSync(targetPath, { force: true });
+      if (!useFallback || platform !== 'win32' || (signal && signal.aborted)) {
+        throw new Error(formatNetworkError(err, 'Ошибка загрузки установщика Wakizashi.'));
+      }
     }
-    await new Promise((resolve, reject) => {
-      out.end((err) => (err ? reject(err) : resolve()));
-    });
-  } catch (err) {
-    out.destroy();
-    fs.rmSync(targetPath, { force: true });
-    throw err;
   }
 
-  const digest = hash.digest('hex').toLowerCase();
+  if (!fetched) {
+    if (useFallback && platform === 'win32') {
+      await curlDownloadFileWin32(installerUrl, targetPath, { env, execFileImpl, signal });
+      digest = await hashFileSha256(targetPath);
+      received = fs.statSync(targetPath).size;
+    } else {
+      throw new Error('Не удалось скачать установщик Wakizashi.');
+    }
+  }
+
   if (digest !== targetHash) {
     fs.rmSync(targetPath, { force: true });
     throw new Error('Контрольная сумма SHA-256 установщика Wakizashi не совпала.');

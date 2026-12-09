@@ -30,6 +30,10 @@ const DEFAULT_CONFIG = Object.freeze({
   manual: 'general.bat',
   autotestMode: 'fast',
   youtubeWsMode: 'ws-disorder',
+  discordVoiceBoost: true,
+  tgProxyEnabled: true,
+  tgProxyPort: 1443,
+  tgProxySecret: '',
   reducedMotion: false,
   minimizeToTray: true,
   autoRestart: true,
@@ -123,6 +127,22 @@ function sanitizeConfig(raw, fallbackFolder = '') {
     youtubeWsMode: VALID_YOUTUBE_WS_MODES.has(input.youtubeWsMode)
       ? input.youtubeWsMode
       : DEFAULT_CONFIG.youtubeWsMode,
+    discordVoiceBoost:
+      typeof input.discordVoiceBoost === 'boolean'
+        ? input.discordVoiceBoost
+        : DEFAULT_CONFIG.discordVoiceBoost,
+    tgProxyEnabled:
+      typeof input.tgProxyEnabled === 'boolean'
+        ? input.tgProxyEnabled
+        : DEFAULT_CONFIG.tgProxyEnabled,
+    tgProxyPort:
+      Number.isInteger(input.tgProxyPort) && input.tgProxyPort >= 1024 && input.tgProxyPort <= 65535
+        ? input.tgProxyPort
+        : DEFAULT_CONFIG.tgProxyPort,
+    tgProxySecret:
+      typeof input.tgProxySecret === 'string' && /^(?:dd)?[0-9a-fA-F]{32}$/.test(input.tgProxySecret.trim())
+        ? input.tgProxySecret.trim().toLowerCase()
+        : DEFAULT_CONFIG.tgProxySecret,
     reducedMotion:
       typeof input.reducedMotion === 'boolean'
         ? input.reducedMotion

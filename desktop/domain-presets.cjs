@@ -95,7 +95,18 @@ const INCLUDE_DOMAIN_PRESETS = Object.freeze([
     id: 'telegram',
     category: 'social',
     label: 'Telegram Web / Media',
-    domains: Object.freeze(['t.me', 'telegram.org', 'web.telegram.org', 'telesco.pe']),
+    domains: Object.freeze([
+      't.me',
+      'telegram.org',
+      'web.telegram.org',
+      'kws1.web.telegram.org',
+      'kws2.web.telegram.org',
+      'kws3.web.telegram.org',
+      'kws4.web.telegram.org',
+      'kws5.web.telegram.org',
+      'telesco.pe',
+      'tdesktop.com',
+    ]),
   }),
   Object.freeze({
     id: 'messengers',
@@ -307,9 +318,7 @@ const EXCLUDE_DOMAIN_PRESETS = Object.freeze([
 ]);
 
 const STARTER_RF_PRESET_IDS = Object.freeze([
-  'openai',
-  'claude',
-  'gemini',
+  'telegram',
   'instagram',
   'x-twitter',
   'twitch',

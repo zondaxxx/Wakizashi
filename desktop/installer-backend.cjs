@@ -262,7 +262,7 @@ async function createWindowsShortcuts({
 
 async function registerWindowsUninstall({
   installDir,
-  version = '1.2.0',
+  version = '1.4.0',
   estimatedKb = 245000,
   platform = process.platform,
   env = process.env,
@@ -305,7 +305,7 @@ async function runInstallPipeline({
   createStartMenuShortcut = true,
   enableAutostart = false,
   enableAutoFix = true,
-  version = '1.3.0',
+  version = '1.4.0',
   platform = process.platform,
   env = process.env,
   fetchImpl = global.fetch,
@@ -474,7 +474,7 @@ async function runInstallPipeline({
         onProgress: (p) => {
           const pct = Math.min(
             92,
-            88 + Math.round((((p.stepIndex || 0) + 1) / Math.max(1, p.totalSteps || 5)) * 4)
+            88 + Math.round((((p.stepIndex || 0) + 1) / Math.max(1, p.totalSteps || 6)) * 4)
           );
           emit({
             stage: 'verifying',

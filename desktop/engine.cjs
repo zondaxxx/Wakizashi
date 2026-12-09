@@ -9,6 +9,7 @@ const {
   VIDEO_HOSTS,
   CHAT_HOSTS,
   STRATEGIES,
+  EXTENDED_FAST_STRATEGIES,
   PROFILES,
   YOUTUBE_WS_MODES,
   parseSocketAddr,
@@ -20,6 +21,9 @@ const {
   isValidStrategyFilename,
   readUserLists,
   writeUserLists,
+  getIpsetMode,
+  setIpsetMode,
+  ensureBundleRuntimeFiles,
   previewStrategy,
   labelsFor,
   recommend,
@@ -40,6 +44,18 @@ const {
     'general (ALT).bat',
     'general (ALT2).bat',
     'general (ALT3).bat',
+  ]);
+
+  const EXTENDED_FAST_STRATEGIES = Object.freeze([
+    'general.bat',
+    'general (ALT).bat',
+    'general (ALT2).bat',
+    'general (ALT3).bat',
+    'general (ALT4).bat',
+    'general (ALT6).bat',
+    'general (ALT7).bat',
+    'general (FAKE TLS AUTO ALT).bat',
+    'general (EXP).bat',
   ]);
 
   const YOUTUBE_WS_MODES = Object.freeze(['ws-disorder', 'ws-disorder2', 'ws-fake', 'disabled']);
@@ -307,6 +323,7 @@ const {
     const requestedWs =
       hasWsLua && typeof opts.youtubeWsMode === 'string' ? opts.youtubeWsMode : 'disabled';
     const wsSpec = buildYoutubeWsSpec(requestedWs);
+    const discordVoiceBoost = opts.discordVoiceBoost === true;
 
     // Expand %YoutubeWSProfile% BEFORE splitOnNew because its definition ends with `--new`
     const tokens = [];
@@ -332,13 +349,26 @@ const {
 
     const gameEnabled = Boolean(game) && (profile === 'all' || profile === 'games');
     const args = [];
+    const pushUniqueArg = (val) => {
+      if (!args.includes(val)) {
+        args.push(val);
+      }
+    };
     let addedWsOptions = false;
     for (const arg of first.slice(0, firstTemplate)) {
-      if (arg.startsWith('--lua-init=')) {
-        args.push(expandV2(arg));
+      if (
+        arg.startsWith('--lua-init=') ||
+        arg.startsWith('--blob=') ||
+        arg.startsWith('--ipcache-hostname=') ||
+        arg.startsWith('--ipcache-lifetime=') ||
+        arg.startsWith('--wf-tcp-empty=')
+      ) {
+        pushUniqueArg(expandV2(arg));
       } else if (arg === '%YoutubeWSOptions%') {
         if (wsSpec && !addedWsOptions) {
-          args.push(...wsSpec.globalArgs);
+          for (const wsArg of wsSpec.globalArgs) {
+            pushUniqueArg(wsArg);
+          }
           addedWsOptions = true;
         }
       } else if (!arg.startsWith('--wf-tcp-out=') && !arg.startsWith('--wf-udp-out=')) {
@@ -372,7 +402,11 @@ const {
       } else if (profile === 'games') {
         keep = false;
       } else if (profile === 'video') {
-        keep = name === 'Youtube' || name === 'Domain Quic' || name === 'GooglevideoWS';
+        keep =
+          name === 'Youtube' ||
+          name === 'Domain Quic' ||
+          name === 'GooglevideoWS' ||
+          name === 'Googlevideo';
       } else if (profile === 'chat') {
         keep =
           name === 'Discord Voice' ||
@@ -390,6 +424,11 @@ const {
 
       const block = [];
       let scopedDomain = false;
+      let hasUdpFilter = false;
+      const isDiscordVoiceBlock = name === 'Discord Voice' && discordVoiceBoost;
+      const alreadyHasUnknownL7 = raw.some(
+        (a) => a.startsWith('--filter-l7=') && a.includes('unknown')
+      );
       for (const arg of raw) {
         if (arg.startsWith('--filter-tcp=')) {
           const proto = arg.slice('--filter-tcp='.length);
@@ -397,10 +436,25 @@ const {
           pushUnique(tcp, ports);
           block.push(`--filter-tcp=${ports}`);
         } else if (arg.startsWith('--filter-udp=')) {
-          const proto = arg.slice('--filter-udp='.length);
+          hasUdpFilter = true;
+          let proto = arg.slice('--filter-udp='.length);
+          if (isDiscordVoiceBlock) {
+            if (proto.includes('50000-50100')) {
+              proto = proto.replace('50000-50100', '50000-65535');
+            }
+            if (!proto.split(',').includes('3478')) {
+              proto = `3478,${proto}`;
+            }
+          }
           const ports = isGame ? String(game.port) : proto;
           pushUnique(udp, ports);
           block.push(`--filter-udp=${ports}`);
+        } else if (isDiscordVoiceBlock && arg.startsWith('--filter-l7=')) {
+          let l7 = arg.slice('--filter-l7='.length);
+          if (!l7.split(',').includes('unknown')) {
+            l7 = `${l7},unknown`;
+          }
+          block.push(`--filter-l7=${l7}`);
         } else if (isGame && arg.startsWith('--ipset=')) {
           block.push(`--ipset-ip=${game.ip}`);
         } else if (
@@ -415,6 +469,19 @@ const {
         } else {
           block.push(expandV2(arg));
         }
+      }
+
+      if (!hasUdpFilter && raw.some((a) => a === '--filter-l7=quic')) {
+        pushUnique(udp, '443');
+      }
+
+      if (isDiscordVoiceBlock && !alreadyHasUnknownL7) {
+        block.push(
+          '--out-range=-n4',
+          '--payload=unknown',
+          '--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=4',
+          '--lua-desync=fake:blob=quic_google2:repeats=4'
+        );
       }
 
       if (isGame && !block.some((a) => a.startsWith('--ipset-ip='))) {
@@ -443,8 +510,9 @@ const {
     return args;
   }
 
-  function compileV1(command, profile, game) {
+  function compileV1(command, profile, game, opts = {}) {
     const tokens = tokenize(command);
+    const discordVoiceBoost = opts.discordVoiceBoost === true;
     const groups = splitOnNew(tokens);
     const first = groups.shift();
     if (!first) {
@@ -515,7 +583,15 @@ const {
           pushUnique(tcp, ports);
           block.push(`--filter-tcp=${ports}`);
         } else if (arg.startsWith('--filter-udp=')) {
-          const proto = arg.slice('--filter-udp='.length);
+          let proto = arg.slice('--filter-udp='.length);
+          if (isDiscordVoice && discordVoiceBoost) {
+            if (proto.includes('50000-50100')) {
+              proto = proto.replace('50000-50100', '50000-65535');
+            }
+            if (!proto.split(',').includes('3478')) {
+              proto = `3478,${proto}`;
+            }
+          }
           const ports = isGame ? String(game.port) : proto;
           pushUnique(udp, ports);
           block.push(`--filter-udp=${ports}`);
@@ -577,7 +653,7 @@ const {
 
     const v1Cmd = extractBatCommand(script, 'start "zapret: %~n0" /min "%BIN%winws.exe" ');
     if (v1Cmd !== null) {
-      return compileV1(v1Cmd, profile, game);
+      return compileV1(v1Cmd, profile, game, opts);
     }
 
     throw new Error('Не найдена штатная команда запуска Flowseal (winws / winws2).');
@@ -760,12 +836,94 @@ const {
     };
   }
 
+  function getIpsetMode(rootDir) {
+    try {
+      const listPath = path.join(path.resolve(String(rootDir || '')), 'lists', 'ipset-all.txt');
+      if (!isRegularFile(listPath)) {
+        return { mode: 'missing', lines: 0, hasBackup: false };
+      }
+      const raw = fs.readFileSync(listPath, 'utf8');
+      const lines = raw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const hasBackup = isRegularFile(`${listPath}.backup`);
+      if (lines.length === 0) {
+        return { mode: 'any', lines: 0, hasBackup };
+      }
+      if (lines.length === 1 && lines[0] === '203.0.113.113/32') {
+        return { mode: 'none', lines: 1, hasBackup };
+      }
+      return { mode: 'loaded', lines: lines.length, hasBackup };
+    } catch {
+      return { mode: 'missing', lines: 0, hasBackup: false };
+    }
+  }
+
+  function setIpsetMode(rootDir, mode) {
+    if (!['none', 'loaded', 'any'].includes(mode)) {
+      throw new Error('Недопустимый режим IPSet.');
+    }
+    const root = path.resolve(String(rootDir || ''));
+    const listsDir = path.join(root, 'lists');
+    const listPath = path.join(listsDir, 'ipset-all.txt');
+    const backupPath = `${listPath}.backup`;
+    fs.mkdirSync(listsDir, { recursive: true });
+
+    const current = getIpsetMode(root);
+    if (current.mode === 'loaded' && isRegularFile(listPath)) {
+      fs.copyFileSync(listPath, backupPath);
+    }
+
+    if (mode === 'any') {
+      fs.writeFileSync(listPath, '', 'utf8');
+      return { ok: true, mode: 'any', lines: 0 };
+    }
+    if (mode === 'none') {
+      fs.writeFileSync(listPath, '203.0.113.113/32\r\n', 'utf8');
+      return { ok: true, mode: 'none', lines: 1 };
+    }
+    if (isRegularFile(backupPath)) {
+      fs.copyFileSync(backupPath, listPath);
+      const next = getIpsetMode(root);
+      return { ok: true, mode: next.mode, lines: next.lines };
+    }
+    if (current.mode === 'loaded') {
+      return { ok: true, mode: 'loaded', lines: current.lines };
+    }
+    return {
+      ok: false,
+      mode: current.mode,
+      reason: 'no_backup',
+      message: 'Резервная копия ipset-all.txt.backup не найдена. Используйте «any» или восстановите релиз Flowseal.',
+    };
+  }
+
+  function ensureBundleRuntimeFiles(rootDir) {
+    const root = path.resolve(String(rootDir || ''));
+    const listsDir = path.join(root, 'lists');
+    fs.mkdirSync(listsDir, { recursive: true });
+    const ensureFile = (name, defaultContent) => {
+      const target = path.join(listsDir, name);
+      if (!isRegularFile(target)) {
+        fs.writeFileSync(target, defaultContent, 'utf8');
+      }
+      return target;
+    };
+    ensureFile('ipset-exclude.txt', '');
+    ensureFile('ipset-all.txt', '203.0.113.113/32\r\n');
+    ensureFile('list-general-user.txt', '');
+    ensureFile('list-exclude-user.txt', '');
+    return { ok: true, ipset: getIpsetMode(root) };
+  }
+
   function previewStrategy({
     folder = '',
     profile = 'all',
     game = '',
     strategy = STRATEGIES[0],
     youtubeWsMode = 'ws-disorder',
+    discordVoiceBoost = true,
   } = {}) {
     try {
       if (!PROFILE_IDS.has(profile)) {
@@ -783,7 +941,10 @@ const {
         throw new Error('Для игрового профиля укажите IP и порт сервера.');
       }
       const bundle = openBundle(folder);
-      const args = bundle.args(strategy, profile, parsedGame, { youtubeWsMode });
+      const args = bundle.args(strategy, profile, parsedGame, {
+        youtubeWsMode,
+        discordVoiceBoost,
+      });
       return {
         ok: true,
         source: 'bundle',
@@ -1494,8 +1655,17 @@ const {
         async startProcess(bundle, setup, strategy, signal) {
           checkCancel(signal);
           await this.ensureIdle(signal);
+          ensureBundleRuntimeFiles(bundle.root);
+          const netshPath = path.join(sys32, 'netsh.exe');
+          await runCommandWithTimeout(
+            netshPath,
+            ['interface', 'tcp', 'set', 'global', 'timestamps=enabled'],
+            3000,
+            signal
+          ).catch(() => {});
           const args = bundle.args(strategy, setup.profile, setup.game, {
             youtubeWsMode: setup.youtubeWsMode,
+            discordVoiceBoost: setup.discordVoiceBoost !== false,
           });
           const exePath = path.join(bundle.binDir, bundle.executable);
           const childEnv = { ...env };
@@ -1563,38 +1733,45 @@ const {
             if (!setup.game) throw new Error('Не задан адрес игры.');
             return tcpProbe(setup.game.ip, setup.game.port, 2000, signal);
           }
-          const url =
-            label === 'YouTube · Превью'
-              ? 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg'
-              : label === 'YouTube · HTTPS'
-              ? 'https://www.youtube.com/'
-              : 'https://discord.com/';
+          const curlOne = async (url, maxHttp = 400) => {
+            const res = await runCommandWithTimeout(
+              curlPath,
+              [
+                '--disable',
+                '--silent',
+                '--head',
+                '--noproxy',
+                '*',
+                '--connect-timeout',
+                '3',
+                '--max-time',
+                '5',
+                '--output',
+                'NUL',
+                '--write-out',
+                '%{http_code}',
+                url,
+              ],
+              6000,
+              signal
+            );
+            checkCancel(signal);
+            const code = parseInt(res.stdout.trim(), 10) || 0;
+            return res.code === 0 && code >= 200 && code < maxHttp;
+          };
           const started = Date.now();
-          const res = await runCommandWithTimeout(
-            curlPath,
-            [
-              '--disable',
-              '--silent',
-              '--head',
-              '--noproxy',
-              '*',
-              '--connect-timeout',
-              '3',
-              '--max-time',
-              '5',
-              '--output',
-              'NUL',
-              '--write-out',
-              '%{http_code}',
-              url,
-            ],
-            6000,
-            signal
-          );
-          checkCancel(signal);
-          const code = parseInt(res.stdout.trim(), 10) || 0;
-          const ok = res.code === 0 && code >= 200 && code < 400;
-          return ok ? Date.now() - started : null;
+          if (label === 'YouTube · Превью') {
+            const ok = await curlOne('https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg');
+            return ok ? Date.now() - started : null;
+          }
+          if (label === 'YouTube · HTTPS') {
+            const ok = await curlOne('https://www.youtube.com/');
+            return ok ? Date.now() - started : null;
+          }
+          const okWeb = await curlOne('https://discord.com/');
+          if (!okWeb) return null;
+          const okGateway = await curlOne('https://gateway.discord.gg/', 500);
+          return okGateway ? Date.now() - started : null;
         },
       };
     }
@@ -1623,6 +1800,7 @@ const {
         autotestMode: opts?.autotestMode === 'full' ? 'full' : 'fast',
         youtubeWsMode:
           typeof opts?.youtubeWsMode === 'string' ? opts.youtubeWsMode : 'ws-disorder',
+        discordVoiceBoost: opts?.discordVoiceBoost !== false,
         autoRestart: typeof opts?.autoRestart === 'boolean' ? opts.autoRestart : true,
         netWatchdog: opts?.netWatchdog !== false,
         autoFallback: opts?.autoFallback !== false,
@@ -1841,7 +2019,7 @@ const {
           } else if (setup.autotestMode === 'full') {
             pool = bundle.strategies;
           } else {
-            const fast = STRATEGIES.filter((s) => bundle.strategies.includes(s));
+            const fast = EXTENDED_FAST_STRATEGIES.filter((s) => bundle.strategies.includes(s));
             pool = fast.length > 0 ? fast : bundle.strategies.slice(0, 4);
           }
 
@@ -2338,6 +2516,7 @@ const {
     VIDEO_HOSTS,
     CHAT_HOSTS,
     STRATEGIES,
+    EXTENDED_FAST_STRATEGIES,
     PROFILES,
     YOUTUBE_WS_MODES,
     parseSocketAddr,
@@ -2349,6 +2528,9 @@ const {
     isValidStrategyFilename,
     readUserLists,
     writeUserLists,
+    getIpsetMode,
+    setIpsetMode,
+    ensureBundleRuntimeFiles,
     previewStrategy,
     labelsFor,
     recommend,
@@ -2361,6 +2543,7 @@ module.exports = {
   VIDEO_HOSTS,
   CHAT_HOSTS,
   STRATEGIES,
+  EXTENDED_FAST_STRATEGIES,
   PROFILES,
   YOUTUBE_WS_MODES,
   parseSocketAddr,
@@ -2372,6 +2555,9 @@ module.exports = {
   isValidStrategyFilename,
   readUserLists,
   writeUserLists,
+  getIpsetMode,
+  setIpsetMode,
+  ensureBundleRuntimeFiles,
   previewStrategy,
   labelsFor,
   recommend,
